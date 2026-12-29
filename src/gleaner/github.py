@@ -7,6 +7,7 @@ a token itself. All calls pass argument lists (never a shell string).
 
 from __future__ import annotations
 
+import hashlib
 import json
 import logging
 import shutil
@@ -36,6 +37,30 @@ class BoardItem:
     url: str = ""
     body: str = ""
     labels: list[str] = field(default_factory=list)
+
+    @property
+    def key(self) -> str:
+        """Stable identity across fetches: the board item id, else repo#number."""
+        return self.item_id or f"{self.repo}#{self.number}"
+
+    @property
+    def ref(self) -> str:
+        """How the planner refers to the item."""
+        if self.repo and self.number:
+            return f"{self.repo}#{self.number}"
+        return f"draft:{self.item_id[-8:]}" if self.item_id else self.title[:30]
+
+    @property
+    def is_done(self) -> bool:
+        return self.status.strip().lower() in DONE_STATUSES
+
+    def content_hash(self) -> str:
+        """Changes whenever anything the planner would see changes."""
+        blob = json.dumps(
+            [self.type, self.title, self.status, sorted(self.labels), self.body, self.repo, self.number],
+            ensure_ascii=False,
+        )
+        return hashlib.sha256(blob.encode()).hexdigest()[:20]
 
     def as_prompt_dict(self) -> dict:
         d = {
@@ -119,8 +144,11 @@ class GitHub:
         return info
 
     def project_items(
-        self, owner: str, number: int, limit: int = 200, include_done: bool = False
+        self, owner: str, number: int, limit: int = 1000, include_done: bool = False
     ) -> list[BoardItem]:
+        """Every item on the board (gh pages through them; ~1 API call per 100).
+
+        The limit counts Done items too, so it's set well above the open count."""
         data = self.run_json(
             [
                 "project",
@@ -137,7 +165,7 @@ class GitHub:
         items: list[BoardItem] = []
         for raw in (data or {}).get("items", []):
             item = parse_board_item(raw)
-            if not include_done and item.status.lower() in DONE_STATUSES:
+            if not include_done and item.is_done:
                 continue
             items.append(item)
         return items
@@ -171,7 +199,7 @@ class GitHub:
         return option
 
     # ---- repos / issues --------------------------------------------------
-    def repo_issues(self, repo: str, limit: int = 50) -> list[BoardItem]:
+    def repo_issues(self, repo: str, limit: int = 300) -> list[BoardItem]:
         data = self.run_json(
             [
                 "issue",
@@ -245,6 +273,24 @@ class GitHub:
             {"author": (c.get("author") or {}).get("login", ""), "body": c.get("body", "")[:2000]}
             for c in comments[-max_comments:]
         ]
+        return data
+
+    def item_context(self, repo: str, number: int, max_comments: int = 10) -> dict:
+        """Issue or PR with its recent comments (for planner lookups)."""
+        try:
+            data = self.issue_context(repo, number, max_comments)
+            data["type"] = "Issue"
+        except GhError:
+            data = self.run_json(
+                ["pr", "view", str(number), "-R", repo, "--json", "title,body,comments,url,state"]
+            )
+            assert isinstance(data, dict)
+            data["type"] = "PullRequest"
+            data["comments"] = [
+                {"author": (c.get("author") or {}).get("login", ""), "body": c.get("body", "")[:2000]}
+                for c in (data.get("comments") or [])[-max_comments:]
+            ]
+        data["ref"] = f"{repo}#{number}"
         return data
 
     def pr_create(

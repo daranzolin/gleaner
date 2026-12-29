@@ -60,6 +60,20 @@ class FakeGitHub:
             "comments": [],
         }
 
+    def item_context(self, repo, number, max_comments=10):
+        self.calls.append(("item_context", repo, number))
+        if number == 404:
+            from gleaner.github import GhError
+
+            raise GhError("not found")
+        return {
+            "ref": f"{repo}#{number}",
+            "type": "Issue",
+            "title": "Fix login",
+            "body": "Full description",
+            "comments": [{"author": "sam", "body": "Repro: clear cookies first"}],
+        }
+
     def project_item_add(self, owner, number, url):
         self.calls.append(("project_item_add", url))
         return "PVTI_new"
@@ -99,8 +113,13 @@ class FakeWorkspace:
 class FakeBackend(AgentBackend):
     name = "fake"
 
-    def __init__(self, plan: dict | None = None, code: CodeResult | None = None, raise_on_plan=None):
-        self._plan = plan or {"summary": "", "actions": [], "note_outcomes": []}
+    def __init__(
+        self, plan: dict | list[dict] | None = None, code: CodeResult | None = None, raise_on_plan=None
+    ):
+        # A list of plans is returned one per call (the last one repeats).
+        self._plans = (
+            plan if isinstance(plan, list) else [plan or {"summary": "", "actions": [], "note_outcomes": []}]
+        )
         self._code = code or CodeResult(summary="Changed it", testing="pytest: ok", ready=True)
         self.raise_on_plan = raise_on_plan
         self.prompts: list[str] = []
@@ -110,7 +129,8 @@ class FakeBackend(AgentBackend):
         self.prompts.append(prompt)
         if self.raise_on_plan:
             raise self.raise_on_plan
-        return PlanResult(data=self._plan, cost_usd=0.01)
+        data = self._plans[min(len(self.prompts) - 1, len(self._plans) - 1)]
+        return PlanResult(data=data, cost_usd=0.01)
 
     def code(self, prompt, cwd):
         self.code_prompts.append(prompt)

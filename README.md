@@ -74,15 +74,30 @@ Each note has **Edit**, **Send to agent again**, and **Delete** controls.
 
 ## How a cycle works
 
-1. **Claim** up to 50 queued notes. Scheduled cycles skip the model call when
-   nothing is queued, unless *Review the board even when there are no new
-   notes* is on.
-2. **Snapshot** the Project board's open items: title, status, repo, number,
-   and a body preview. Without a Project configured, it reads open issues from
-   the listed repos.
-3. **Plan.** The agent returns JSON matching `PLAN_SCHEMA` in `src/gleaner/plan.py`,
-   using four action types: `create_issue`, `comment`, `set_status`, and `open_pr`,
-   plus one outcome per note.
+1. **Sync the board cache.** Gleaner fetches the whole board (one `gh` call,
+   about 1 API request per 100 items) and records it in SQLite. GitHub Projects
+   has no "changed since" query, so the fetch is always complete. The cache
+   tracks what was added, changed (title, status, labels, body) or left the board
+   since the planner last looked. Without a Project configured, it reads open
+   issues from the listed repos. If the fetch fails, no notes are claimed.
+2. **Claim** up to 50 queued notes. Scheduled cycles with nothing queued stop
+   before any GitHub or model call. With *Review the board even when there are
+   no new notes* on, they call the model only when the board has changed.
+3. **Plan.** The prompt carries:
+   - a **one-line index** of every open item (`owner/repo#12 [Status] Title {labels}`),
+   - **full detail** for up to 20 items that changed since the planner last looked,
+   - **full detail** for up to 15 items that look related to the new notes:
+     explicit `#12` or URL references first, then shared words, with words common
+     across the board weighted down.
+
+   That's roughly 5–8× smaller than sending every item in full (about 41K → 5–8K
+   tokens on a 200-item board). If the planner needs more, it lists items in
+   `lookups`. Gleaner fetches them with their comment threads and asks once more.
+   The second answer is final, and lookups can be turned off in Settings. The
+   result is JSON matching `PLAN_SCHEMA` in `src/gleaner/plan.py`, using four
+   action types (`create_issue`, `comment`, `set_status`, `open_pr`) plus one
+   outcome per note. The Activity page shows each cycle's prompt size and
+   lookup count.
 4. **Guardrails** refuse an action whose repo is neither on the board nor in
    your list. They also enforce the per-cycle action and PR limits and the
    *Allow PRs* toggle.
@@ -186,13 +201,13 @@ A note is effectively a command to an agent that can write to GitHub, so:
 ## Development
 
 ```sh
-uv run pytest          # 28 tests: cycle orchestration, guardrails, real-git worktrees, web/CSRF, CLI
+uv run pytest          # 43 tests: cycle, board cache diffing + relevance, lookups, guardrails, real-git worktrees, web/CSRF, CLI
 uv run ruff check src tests && uv run ruff format src tests
 ```
 
 Layout: `config.py` (env + runtime settings), `db.py` (SQLite),
 `github.py` (`gh` wrapper), `workspace.py` (clones/worktrees),
-`plan.py` (schema + guardrails), `prompts.py`, `cycle.py` (orchestrator),
+`board.py` (board cache, change tracking, relevance), `plan.py` (schema + guardrails), `prompts.py`, `cycle.py` (orchestrator),
 `agents/` (backends), `app.py` (FastAPI UI, API, scheduler), `cli.py`.
 
 Gleaner runs as a single-user local process. Running it as a shared or cloud

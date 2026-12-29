@@ -12,6 +12,7 @@
       {% if c.dry_run %}<span class="pill warn">dry run</span>{% endif %}
       <span class="muted small">{{ c.trigger }} · {{ c.backend }}</span>
       <span class="spacer"></span>
+      {% if c.prompt_chars %}<span class="muted small" title="Planning prompt size (all passes)">prompt {{ '%.1f'|format(c.prompt_chars / 1000) }}k chars{% if c.lookups %} · {{ c.lookups }} lookup{{ 's' if c.lookups != 1 }}{% endif %}</span>{% endif %}
       {% if c.cost_usd %}<span class="muted small">${{ '%.3f'|format(c.cost_usd) }}</span>{% endif %}
       <time class="muted small rel" datetime="{{ c.started_at }}">{{ c.started_at[:16].replace('T',' ') }}</time>
     </div>

@@ -84,7 +84,7 @@ def test_create_issue_comment_and_outcomes(db, env):
 
     # The prompt carries notes and the board; board text is fenced as data.
     prompt = backend.prompts[0]
-    assert "add CSV export" in prompt and "Fix login" in prompt and "<board>" in prompt
+    assert "add CSV export" in prompt and "Fix login" in prompt and "<board_index>" in prompt
 
     acts = db.actions_for_notes([n1])[n1]
     assert acts[0]["url"].startswith("https://github.com/me/app/issues/")

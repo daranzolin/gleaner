@@ -15,6 +15,7 @@ from __future__ import annotations
 from dataclasses import dataclass, field, fields
 from pathlib import Path
 
+from pydantic import field_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
 
@@ -27,6 +28,14 @@ class Env(BaseSettings):
     host: str = "127.0.0.1"
     port: int = 8765
     log_level: str = "INFO"
+
+    @field_validator("home", "db_path", "workspace_dir", mode="before")
+    @classmethod
+    def _blank_is_unset(cls, v, info):
+        # A blank GLEANER_HOME= must not silently mean "the current directory".
+        if isinstance(v, str) and not v.strip():
+            return Path.home() / ".gleaner" if info.field_name == "home" else None
+        return v
 
     # Runtime-setting defaults (overridable in the UI).
     agent_backend: str = "claude-code"
@@ -49,6 +58,7 @@ class Env(BaseSettings):
     max_actions_per_cycle: int = 10
     max_prs_per_cycle: int = 1
     review_board_without_notes: bool = False
+    planner_lookups: bool = True
 
     @property
     def resolved_db_path(self) -> Path:
@@ -82,6 +92,7 @@ class RuntimeSettings:
     max_actions_per_cycle: int = 10
     max_prs_per_cycle: int = 1
     review_board_without_notes: bool = False
+    planner_lookups: bool = True  # planner may ask Gleaner to fetch items in full
     extra: dict = field(default_factory=dict)
 
     @property
