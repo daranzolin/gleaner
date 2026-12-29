@@ -1,0 +1,105 @@
+{% extends "base.html" %}
+{% block content %}
+<section class="capture card">
+  <form method="post" action="/notes" id="capture">
+    <textarea name="body" id="body" rows="3" required autofocus
+      placeholder="Jot it down — a TODO from a meeting, a stray thought, something your supervisor asked for…"></textarea>
+    <div class="capture-row">
+      <div class="kinds" role="radiogroup" aria-label="Kind of note">
+        {% for k, label in [('todo','TODO'),('thought','Thought'),('instruction','From supervisor')] %}
+        <label class="chip"><input type="radio" name="kind" value="{{ k }}" {{ 'checked' if loop.first }}><span>{{ label }}</span></label>
+        {% endfor %}
+      </div>
+      <input name="source" placeholder="Source (e.g. standup, 1:1 with Maria)" class="grow">
+      <input name="repo_hint" placeholder="Repo hint (owner/name)" list="repo-hints">
+      <datalist id="repo-hints">{% for r in settings.repo_list %}<option value="{{ r }}">{% endfor %}</datalist>
+      <button class="btn primary" type="submit">Save <kbd>⌘↵</kbd></button>
+    </div>
+  </form>
+</section>
+
+<nav class="filters">
+  {% set labels = {'': 'All', 'new': 'Queued', 'clarify': 'Needs you', 'done': 'Done', 'skipped': 'No action', 'error': 'Problems', 'processing': 'In progress'} %}
+  {% for key, label in labels.items() %}
+    {% set n = counts.get(key, 0) if key else counts.values()|sum %}
+    {% if key == '' or n %}
+    <a href="/?status={{ key }}" class="{{ 'on' if filter == key }} {{ 'attn' if key == 'clarify' and n }}">{{ label }} <span class="count">{{ n }}</span></a>
+    {% endif %}
+  {% endfor %}
+  {% if settings.dry_run %}
+  <form method="post" action="/notes/requeue-dry-run" class="right">
+    <button class="btn small ghost" title="Send notes handled in dry-run cycles back to the queue">Requeue dry-run notes</button>
+  </form>
+  {% endif %}
+</nav>
+
+{% if not notes %}
+  <p class="empty">{{ 'Nothing here yet. Write your first note above.' if not filter else 'No notes in this view.' }}</p>
+{% endif %}
+
+<ul class="notes">
+{% for n in notes %}
+  <li class="note card status-{{ n.status }}" id="note-{{ n.id }}">
+    <div class="note-head">
+      <span class="kind kind-{{ n.kind }}">{{ {'todo':'TODO','thought':'Thought','instruction':'Supervisor'}[n.kind] }}</span>
+      {% if n.source %}<span class="muted small">{{ n.source }}</span>{% endif %}
+      {% if n.repo_hint %}<code class="small">{{ n.repo_hint }}</code>{% endif %}
+      <span class="spacer"></span>
+      <span class="status-label">{{ {'new':'Queued','processing':'Agent working','done':'Done','clarify':'Needs you','skipped':'No action','error':'Problem'}[n.status] }}</span>
+      <time class="muted small rel" datetime="{{ n.created_at }}">{{ n.created_at[:16].replace('T',' ') }}</time>
+    </div>
+    <div class="note-body">{{ n.body }}</div>
+
+    {% if n.agent_message %}
+      <div class="agent-msg {{ 'question' if n.status == 'clarify' }}">
+        <strong>{{ 'Agent asks' if n.status == 'clarify' else 'Agent' }}:</strong> {{ n.agent_message }}
+      </div>
+    {% endif %}
+
+    {% if n.status == 'clarify' %}
+      <form method="post" action="/notes/{{ n.id }}/clarify" class="inline-form">
+        <input name="answer" required placeholder="Your answer — the note goes back to the agent" class="grow">
+        <button class="btn primary small">Answer</button>
+      </form>
+    {% endif %}
+
+    {% set acts = actions.get(n.id, []) %}
+    {% if acts %}
+      <ul class="acts">
+      {% for a in acts %}
+        <li class="act act-{{ a.status }}">
+          <span class="act-kind">{{ {'create_issue':'Issue','comment':'Comment','open_pr':'Draft PR','set_status':'Status'}.get(a.kind, a.kind) }}</span>
+          {% if a.url %}<a href="{{ a.url }}" target="_blank" rel="noopener">{{ a.title or a.url.split('github.com/')[-1] }}</a>
+          {% else %}<span>{{ a.title or (a.repo ~ (' #' ~ a.issue_number if a.issue_number else '')) }}</span>{% endif %}
+          <span class="act-status">{{ a.status.replace('_',' ') }}</span>
+          {% if a.detail and a.status in ('failed','skipped') %}<div class="muted small">{{ a.detail }}</div>{% endif %}
+        </li>
+      {% endfor %}
+      </ul>
+    {% endif %}
+
+    <details class="note-tools">
+      <summary>Edit</summary>
+      <form method="post" action="/notes/{{ n.id }}/edit" class="edit-form">
+        <textarea name="body" rows="3">{{ n.body }}</textarea>
+        <div class="capture-row">
+          <select name="kind">{% for k in kinds %}<option value="{{ k }}" {{ 'selected' if k == n.kind }}>{{ k }}</option>{% endfor %}</select>
+          <input name="source" value="{{ n.source }}" placeholder="Source" class="grow">
+          <input name="repo_hint" value="{{ n.repo_hint }}" placeholder="owner/name">
+          <button class="btn small">Save</button>
+        </div>
+      </form>
+      <div class="tool-row">
+        {% if n.status != 'new' and n.status != 'processing' %}
+        <form method="post" action="/notes/{{ n.id }}/requeue"><button class="btn small ghost">Send to agent again</button></form>
+        {% endif %}
+        {% if n.status == 'new' %}
+        <form method="post" action="/notes/{{ n.id }}/skip"><button class="btn small ghost">Keep, don't action</button></form>
+        {% endif %}
+        <form method="post" action="/notes/{{ n.id }}/delete" data-confirm="Delete this note? Anything already filed on GitHub stays."><button class="btn small danger">Delete</button></form>
+      </div>
+    </details>
+  </li>
+{% endfor %}
+</ul>
+{% endblock %}

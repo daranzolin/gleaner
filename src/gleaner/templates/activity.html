@@ -1,0 +1,45 @@
+{% extends "base.html" %}
+{% block title %}Activity · Gleaner{% endblock %}
+{% block content %}
+<h1>Agent activity</h1>
+{% if not cycles %}<p class="empty">No cycles yet. Add a note and press <em>Run now</em>, or wait for the schedule.</p>{% endif %}
+<ol class="cycles">
+{% for c in cycles %}
+  <li class="card cycle cycle-{{ c.status }}">
+    <div class="note-head">
+      <strong>Cycle {{ c.id }}</strong>
+      <span class="pill {{ {'ok':'ok','error':'bad','running':'live','skipped':''}.get(c.status,'') }}">{{ c.status }}</span>
+      {% if c.dry_run %}<span class="pill warn">dry run</span>{% endif %}
+      <span class="muted small">{{ c.trigger }} · {{ c.backend }}</span>
+      <span class="spacer"></span>
+      {% if c.cost_usd %}<span class="muted small">${{ '%.3f'|format(c.cost_usd) }}</span>{% endif %}
+      <time class="muted small rel" datetime="{{ c.started_at }}">{{ c.started_at[:16].replace('T',' ') }}</time>
+    </div>
+    {% if c.summary %}<p>{{ c.summary }}</p>{% endif %}
+    {% if c.error %}<pre class="error">{{ c.error }}</pre>{% endif %}
+    {% if c.actions %}
+      <ul class="acts">
+      {% for a in c.actions %}
+        <li class="act act-{{ a.status }}">
+          <span class="act-kind">{{ {'create_issue':'Issue','comment':'Comment','open_pr':'Draft PR','set_status':'Status'}.get(a.kind, a.kind) }}</span>
+          <code class="small">{{ a.repo }}{{ ' #' ~ a.issue_number if a.issue_number }}</code>
+          {% if a.url %}<a href="{{ a.url }}" target="_blank" rel="noopener">{{ a.title or 'open' }}</a>{% else %}<span>{{ a.title }}</span>{% endif %}
+          <span class="act-status">{{ a.status.replace('_',' ') }}</span>
+          {% if a.note_ids %}<span class="muted small">notes {{ a.note_ids|join(', ') }}</span>{% endif %}
+          <details>
+            <summary class="small">details</summary>
+            {% if a.rationale %}<p class="small"><strong>Why:</strong> {{ a.rationale }}</p>{% endif %}
+            {% if a.detail %}<p class="small"><strong>Result:</strong> {{ a.detail }}</p>{% endif %}
+            {% if a.body %}<pre class="body">{{ a.body }}</pre>{% endif %}
+          </details>
+        </li>
+      {% endfor %}
+      </ul>
+    {% endif %}
+    {% if c.plan_json %}
+      <details><summary class="small">Raw plan</summary><pre class="body">{{ c.plan_json }}</pre></details>
+    {% endif %}
+  </li>
+{% endfor %}
+</ol>
+{% endblock %}

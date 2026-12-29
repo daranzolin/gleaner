@@ -1,0 +1,84 @@
+{% extends "base.html" %}
+{% block title %}Settings · Gleaner{% endblock %}
+{% block content %}
+<h1>Settings</h1>
+{% if saved %}<p class="flash">Saved. Changes apply from the next cycle.</p>{% endif %}
+
+<section class="card health">
+  <h2>Health</h2>
+  <ul class="checks">
+    <li class="{{ 'ok' if health.gh_logged_in else 'bad' }}">GitHub CLI {{ 'signed in' if health.gh_logged_in else 'not signed in — run `gh auth login`' }}</li>
+    <li class="{{ 'ok' if health.gh_project_write else 'warn' }}">
+      {% if health.gh_project_write %}Token can edit Projects
+      {% else %}Token can't edit Projects (scopes: {{ health.gh_scopes|join(', ') or 'none' }}). Run <code>gh auth refresh -s project</code> so Gleaner can add issues to the board and set statuses.{% endif %}
+    </li>
+    <li class="{{ 'ok' if health.agent_ok else 'bad' }}">Agent backend: {{ health.agent_msg }}</li>
+    <li class="muted">Database: <code>{{ health.db_path }}</code></li>
+    <li class="muted">Workspace (clones &amp; worktrees): <code>{{ health.workspace }}</code></li>
+  </ul>
+</section>
+
+<form method="post" action="/settings" class="settings">
+  <section class="card">
+    <h2>Agent</h2>
+    <label>Backend
+      <select name="agent_backend" id="agent_backend">
+        {% for key, (label, _) in backends.items() %}
+        <option value="{{ key }}" {{ 'selected' if settings.agent_backend == key }}>{{ label }}</option>
+        {% endfor %}
+      </select>
+    </label>
+
+    <fieldset class="backend-opts" data-backend="claude-code">
+      <legend>Claude Code</legend>
+      <label>Model <input name="claude_model" value="{{ settings.claude_model }}" placeholder="blank = your Claude Code default (e.g. opus, sonnet, claude-opus-5-6)"></label>
+      <div class="two">
+        <label>Budget per triage run (USD) <input name="claude_plan_budget_usd" type="number" step="0.25" min="0.1" value="{{ settings.claude_plan_budget_usd }}"></label>
+        <label>Budget per PR task (USD) <input name="claude_code_budget_usd" type="number" step="0.5" min="0.5" value="{{ settings.claude_code_budget_usd }}"></label>
+      </div>
+      <label>Bash commands the coding agent may run (comma-separated Claude Code permission rules)
+        <textarea name="claude_allowed_bash" rows="2">{{ settings.claude_allowed_bash }}</textarea>
+      </label>
+      <p class="muted small">Always denied regardless: <code>git push</code>, <code>git commit</code>, <code>gh</code>, <code>curl</code>/<code>wget</code>, web tools. Gleaner commits and opens the PR itself.</p>
+    </fieldset>
+
+    <fieldset class="backend-opts" data-backend="command">
+      <legend>Custom command</legend>
+      <p class="muted small">Any agent CLI. The prompt arrives on stdin and in <code>{prompt_file}</code>; <code>{schema_file}</code> and <code>{workdir}</code> are also substituted. No shell is used. See the README for examples.</p>
+      <label>Triage command — must print the plan as JSON
+        <input name="command_plan" value="{{ settings.command_plan }}" placeholder="my-agent --json-schema {schema_file} -">
+      </label>
+      <label>Coding command — runs inside the git worktree; exit 0 = ready to propose
+        <input name="command_code" value="{{ settings.command_code }}" placeholder="my-agent --edit --cwd {workdir} -">
+      </label>
+    </fieldset>
+  </section>
+
+  <section class="card">
+    <h2>GitHub</h2>
+    <div class="two">
+      <label>Project owner <input name="project_owner" value="{{ settings.project_owner }}" placeholder="@me, a user, or an org"></label>
+      <label>Project number <input name="project_number" type="number" min="0" value="{{ settings.project_number }}" placeholder="from …/projects/12"></label>
+    </div>
+    <label>Repos the agent may act on (owner/name, comma or newline separated)
+      <textarea name="repos" rows="3" placeholder="daranzolin/controller_dbt">{{ settings.repos }}</textarea>
+    </label>
+    <p class="muted small">Repos with items on the project board are allowed automatically. PRs need a repo the agent can clone.</p>
+  </section>
+
+  <section class="card">
+    <h2>Schedule &amp; guardrails</h2>
+    <label class="check"><input type="checkbox" name="dry_run" {{ 'checked' if settings.dry_run }}> <span><strong>Dry run</strong> — plan and record, but send nothing to GitHub</span></label>
+    <label class="check"><input type="checkbox" name="scheduler_enabled" {{ 'checked' if settings.scheduler_enabled }}> <span>Check in the background</span></label>
+    <label>Every (minutes) <input name="interval_minutes" type="number" min="1" value="{{ settings.interval_minutes }}"></label>
+    <label class="check"><input type="checkbox" name="review_board_without_notes" {{ 'checked' if settings.review_board_without_notes }}> <span>Review the board even when there are no new notes (costs a model call every interval)</span></label>
+    <label class="check"><input type="checkbox" name="allow_prs" {{ 'checked' if settings.allow_prs }}> <span>Allow draft pull requests</span></label>
+    <div class="two">
+      <label>Max actions per cycle <input name="max_actions_per_cycle" type="number" min="0" value="{{ settings.max_actions_per_cycle }}"></label>
+      <label>Max PRs per cycle <input name="max_prs_per_cycle" type="number" min="0" value="{{ settings.max_prs_per_cycle }}"></label>
+    </div>
+  </section>
+
+  <div class="save-row"><button class="btn primary">Save settings</button></div>
+</form>
+{% endblock %}
