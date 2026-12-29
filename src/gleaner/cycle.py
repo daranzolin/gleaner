@@ -22,6 +22,7 @@ from .board import BoardCache, BoardSnapshot, related_items
 from .config import Env, RuntimeSettings
 from .db import Database, now
 from .github import GLEANER_LABEL, BoardItem, GhError, GitHub, ProjectInfo
+from .guide import RepoContextCache, load_guide
 from .plan import PLAN_SCHEMA, Action, Plan, apply_guardrails, parse_plan, shape_problem
 from .prompts import (
     build_code_prompt,
@@ -63,6 +64,8 @@ class PlanRun:
     cost: float
     related: list[BoardItem]
     looked_up: list[dict] | None
+    guide: str = ""
+    repo_context: list[dict] | None = None
 
 
 class CycleRunner:
@@ -80,7 +83,17 @@ class CycleRunner:
         self.backend_factory = backend_factory
         self.workspace = workspace or Workspace(env.resolved_workspace_dir, self.github)
         self.board = BoardCache(db, self.github)
+        self.repo_context = RepoContextCache(db, self.github)
         self._lock = threading.Lock()
+
+    def guide_text(self) -> str:
+        return load_guide(self.env.resolved_guide_path).text
+
+    def _context(self, s: RuntimeSettings, allowed: set[str]) -> tuple[str, list[dict]]:
+        """The user's guide and per-repo context for this cycle. Neither can
+        fail a cycle: a missing guide is empty, an unreachable repo is skipped."""
+        repo_ctx = self.repo_context.get(sorted(allowed)) if s.repo_context_enabled else []
+        return self.guide_text(), repo_ctx
 
     @property
     def running(self) -> bool:
@@ -201,6 +214,7 @@ class CycleRunner:
         """Ask for a plan. If the planner requests lookups, Gleaner fetches those
         items and asks once more; the second answer is final either way."""
         related = related_items(notes, snap.open_items)
+        guide, repo_ctx = self._context(s, allowed)
         common = {
             "notes": notes,
             "snapshot": snap,
@@ -211,6 +225,8 @@ class CycleRunner:
             "max_prs": s.max_prs_per_cycle,
             "allow_prs": s.allow_prs,
             "revision": revision,
+            "guide": guide,
+            "repo_context": repo_ctx,
         }
         note_ids = {n["id"] for n in notes}
         prompt = build_plan_prompt(**common, max_lookups=MAX_LOOKUPS if s.planner_lookups else 0)
@@ -230,7 +246,15 @@ class CycleRunner:
             plan = parse_plan(result.data, note_ids)
             self.db.update_cycle(cid, lookups=len(looked_up))
         self.db.update_cycle(cid, prompt_chars=chars)
-        return PlanRun(plan=plan, data=result.data, cost=cost, related=related, looked_up=looked_up)
+        return PlanRun(
+            plan=plan,
+            data=result.data,
+            cost=cost,
+            related=related,
+            looked_up=looked_up,
+            guide=guide,
+            repo_context=repo_ctx,
+        )
 
     def _lookup(self, refs: list[tuple[str, int]]) -> list[dict]:
         found = []
@@ -317,6 +341,8 @@ class CycleRunner:
             actions=actions,
             outcomes=[asdict(o) for o in plan.outcomes],
             looked_up=run.looked_up,
+            guide=run.guide,
+            repo_context=run.repo_context,
         )
         try:
             result = backend.plan(prompt, REVIEW_SCHEMA, cwd=self.workspace.root)
@@ -607,7 +633,8 @@ class CycleRunner:
         wt = self.workspace.create_worktree(a.repo, a.title)
         pushed = False
         try:
-            prompt = build_code_prompt(a.repo, wt.branch, wt.base, a.title, a.pr_instructions, issue)
+            guide = self.guide_text()
+            prompt = build_code_prompt(a.repo, wt.branch, wt.base, a.title, a.pr_instructions, issue, guide)
             result = backend.code(prompt, wt.path)
             cost = result.cost_usd
             files = self.workspace.changed_files(wt)
@@ -647,7 +674,13 @@ class CycleRunner:
         """Reviewer reads the diff before anything is pushed. A ``block``
         verdict stops the push; otherwise the review goes in the PR body."""
         prompt = build_diff_review_prompt(
-            a.repo, a.title, a.pr_instructions, result.summary, result.testing, self.workspace.diff(wt)
+            a.repo,
+            a.title,
+            a.pr_instructions,
+            result.summary,
+            result.testing,
+            self.workspace.diff(wt),
+            guide=self.guide_text(),
         )
         try:
             # cwd is the workspace root, not the worktree: the target repo's

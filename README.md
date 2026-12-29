@@ -140,6 +140,42 @@ through the same agent backend as the planner, so it works with any backend.
 **Dry run** still exists: approved actions are recorded but nothing is sent to
 GitHub. With approval on by default, it's off by default.
 
+## Briefing Gleaner: the guide
+
+You shouldn't have to say which repo every note belongs in. Write a **guide**
+once, the way you'd brief a new teammate, and the agents use it every cycle:
+
+```markdown
+## Where work goes
+- acme/warehouse: dbt models, tests and sources. Data-quality problems go here.
+- acme/notebooks: one-off scripts and exploratory notebooks.
+
+## Conventions
+- Label data-quality problems `dq`.
+- Don't open PRs against acme/warehouse; issues only.
+
+## Don't file
+- Vendor or contract follow-ups: those aren't GitHub work.
+```
+
+The guide lives at `~/.gleaner/GUIDE.md`. Edit it on the **Guide** page, or with
+`gleaner guide --edit` (opens `$EDITOR`, starting from an example).
+`gleaner guide` prints it.
+
+- The **planner** follows it when choosing a repo and writing issues. A note's
+  repo hint still overrides it for that note.
+- The **reviewer** flags plans that break it, as *Against your guide* findings.
+- The **coding agent** and the **diff reviewer** see it too. On code style, the
+  repo's own docs (CLAUDE.md, CONTRIBUTING) win.
+
+Guardrails still apply whatever the guide says: the repo allowlist, the action
+and PR limits, and approval. Only the first 20,000 characters are used.
+
+**Repo context.** Gleaner also gives the agents each allowed repo's GitHub
+description, topics, and README opening (badges and images stripped), refreshed
+daily. This covers routing before you've written a guide. You can see it, and
+refresh it, on the Guide page, and turn it off in Settings.
+
 ## How a cycle works
 
 1. **Sync the board cache.** Gleaner fetches the whole board (one `gh` call,
@@ -245,6 +281,7 @@ from `GLEANER_*` environment variables, or from a `.env` file in the working dir
 | Variable | Default | |
 |---|---|---|
 | `GLEANER_HOME` | `~/.gleaner` | Database and workspace root |
+| `GLEANER_GUIDE_PATH` | `~/.gleaner/GUIDE.md` | Your guide for the agents |
 | `GLEANER_DB_PATH` / `GLEANER_WORKSPACE_DIR` | under home | Override either |
 | `GLEANER_HOST` / `GLEANER_PORT` | `127.0.0.1` / `8765` | Non-local hosts are refused |
 | `GLEANER_AGENT_BACKEND` | `claude-code` | or `command` |
@@ -268,6 +305,9 @@ A note is effectively a command to an agent that can write to GitHub, so:
 - Approve, revise, and discard are ordinary local POSTs with the same
   cross-origin protection, so no web page can approve a plan for you. The
   reviewer also checks that GitHub text doesn't leak note details.
+- Your guide is treated as instructions, since you wrote it. Repo context
+  (descriptions and READMEs) can be edited by anyone with access to the repo,
+  so the agents treat it as untrusted data, like issue text.
 - Notes are treated as private. The planner is told not to mention their source
   (a meeting, a supervisor) in anything it writes to GitHub.
 - No tokens are stored. Gleaner uses `gh`'s and the agent CLI's own auth.
@@ -275,13 +315,13 @@ A note is effectively a command to an agent that can write to GitHub, so:
 ## Development
 
 ```sh
-uv run pytest          # 64 tests: cycle, review + approval flow, board cache, lookups, guardrails, real-git worktrees, web/CSRF, CLI
+uv run pytest          # 78 tests: cycle, review + approval flow, guide + repo context, board cache, lookups, guardrails, real-git worktrees, web/CSRF, CLI
 uv run ruff check src tests && uv run ruff format src tests
 ```
 
 Layout: `config.py` (env + runtime settings), `db.py` (SQLite),
 `github.py` (`gh` wrapper), `workspace.py` (clones/worktrees),
-`board.py` (board cache, change tracking, relevance), `plan.py` (schema + guardrails), `review.py` (reviewer schemas), `prompts.py`, `cycle.py` (orchestrator),
+`board.py` (board cache, change tracking, relevance), `plan.py` (schema + guardrails), `review.py` (reviewer schemas), `guide.py` (guide file + repo context), `prompts.py`, `cycle.py` (orchestrator),
 `agents/` (backends), `app.py` (FastAPI split-screen UI, approval routes, API, scheduler), `cli.py`.
 
 Gleaner runs as a single-user local process. Running it as a shared or cloud

@@ -180,6 +180,15 @@ class BoardCache:
         with self.db.connect() as conn:
             conn.execute("UPDATE board_meta SET planned_seq=? WHERE scope=?", (seq, scope))
 
+    def repos(self, scope: str) -> list[str]:
+        """Repos with items on the cached board."""
+        with self.db.connect() as conn:
+            rows = conn.execute(
+                "SELECT DISTINCT repo FROM board_items WHERE scope=? AND removed_seq IS NULL AND repo != ''",
+                (scope,),
+            ).fetchall()
+        return sorted((r["repo"] for r in rows), key=str.lower)
+
     def stats(self, scope: str) -> dict:
         with self.db.connect() as conn:
             meta = conn.execute("SELECT * FROM board_meta WHERE scope=?", (scope,)).fetchone()

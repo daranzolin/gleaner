@@ -25,11 +25,12 @@ class Env(BaseSettings):
     home: Path = Path.home() / ".gleaner"
     db_path: Path | None = None
     workspace_dir: Path | None = None
+    guide_path: Path | None = None
     host: str = "127.0.0.1"
     port: int = 8765
     log_level: str = "INFO"
 
-    @field_validator("home", "db_path", "workspace_dir", mode="before")
+    @field_validator("home", "db_path", "workspace_dir", "guide_path", mode="before")
     @classmethod
     def _blank_is_unset(cls, v, info):
         # A blank GLEANER_HOME= must not silently mean "the current directory".
@@ -62,6 +63,7 @@ class Env(BaseSettings):
     approval_mode: str = "always"
     reviewer_enabled: bool = True
     review_prs: bool = True
+    repo_context_enabled: bool = True
 
     @property
     def resolved_db_path(self) -> Path:
@@ -70,6 +72,10 @@ class Env(BaseSettings):
     @property
     def resolved_workspace_dir(self) -> Path:
         return self.workspace_dir or (self.home / "workspace")
+
+    @property
+    def resolved_guide_path(self) -> Path:
+        return (self.guide_path or (self.home / "GUIDE.md")).expanduser()
 
 
 def get_env() -> Env:
@@ -102,6 +108,7 @@ class RuntimeSettings:
     approval_mode: str = "always"
     reviewer_enabled: bool = True  # independent critique of each plan
     review_prs: bool = True  # reviewer reads each PR diff before it's pushed
+    repo_context_enabled: bool = True  # give agents each repo's description + README opening
     extra: dict = field(default_factory=dict)
 
     @property

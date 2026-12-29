@@ -167,6 +167,19 @@ details summary { cursor: pointer; color: var(--muted); }
 .flash { background: var(--accent-soft); padding: .5rem .75rem; border-radius: 7px; }
 
 
+/* ---- guide page --------------------------------------------------------- */
+.guide-form { display: grid; gap: .6rem; margin-bottom: 1rem; }
+.guide-form textarea { font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-size: .88rem; line-height: 1.5; }
+.guide-head, .guide-row, .ctx-head { display: flex; align-items: center; gap: .6rem; flex-wrap: wrap; }
+.guide-head h2 { margin: 0; }
+.guide-head form { margin: 0; }
+.warn-text { color: var(--warn); }
+.repo-context p { margin: .5rem 0; }
+.ctx-list { list-style: none; padding: 0; margin: .75rem 0 0; display: grid; gap: .6rem; }
+.ctx-list li { border-top: 1px solid var(--line); padding-top: .6rem; }
+.ctx-desc { margin: .3rem 0; font-size: .92rem; }
+.topic { font-size: .72rem; padding: .05rem .45rem; border-radius: 99px; background: var(--accent-soft); color: var(--ink); }
+
 /* ---- split screen: notes | Gleaner ------------------------------------ */
 .split { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1.08fr); gap: 1.25rem; align-items: start; }
 .gleaner-pane {

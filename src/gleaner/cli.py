@@ -1,10 +1,13 @@
-"""Command line: ``gleaner serve | add | list | run``."""
+"""Command line: ``gleaner serve | add | list | run | guide``."""
 
 from __future__ import annotations
 
 import argparse
 import json
 import logging
+import os
+import shlex
+import subprocess
 import sys
 
 from .config import get_env
@@ -31,6 +34,11 @@ def main(argv: list[str] | None = None) -> int:
     p_list.add_argument("--json", action="store_true")
 
     sub.add_parser("run", help="Run one agent cycle now, in the foreground")
+
+    p_guide = sub.add_parser("guide", help="Show or edit your guide for the agents")
+    p_guide.add_argument(
+        "--edit", action="store_true", help="Open it in $EDITOR (created from an example if missing)"
+    )
 
     args = parser.parse_args(argv)
     env = get_env()
@@ -73,6 +81,24 @@ def main(argv: list[str] | None = None) -> int:
             for n in notes:
                 first = n["body"].splitlines()[0][:80]
                 print(f"{n['id']:>5}  {n['status']:<10} {n['kind']:<11} {first}")
+        return 0
+
+    if args.cmd == "guide":
+        from .guide import GUIDE_TEMPLATE, load_guide, save_guide
+
+        path = env.resolved_guide_path
+        if args.edit:
+            if not path.exists():
+                save_guide(path, GUIDE_TEMPLATE)
+            editor = os.environ.get("VISUAL") or os.environ.get("EDITOR") or "vi"
+            return subprocess.call([*shlex.split(editor), str(path)])
+        guide = load_guide(path)
+        if not guide.exists or guide.is_blank:
+            print(f"No guide yet. Create one with `gleaner guide --edit` or on the Guide page.\n  {path}")
+            return 0
+        note = " (over the limit; only the start is used)" if guide.truncated else ""
+        print(f"{path} - {len(guide.text):,} characters{note}\n")
+        print(guide.text)
         return 0
 
     if args.cmd == "run":

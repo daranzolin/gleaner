@@ -27,6 +27,7 @@ from .config import Env, RuntimeSettings, get_env
 from .cycle import CycleRunner, Decision
 from .db import NOTE_KINDS, Database
 from .github import GitHub
+from .guide import GUIDE_MAX_CHARS, GUIDE_TEMPLATE, RepoContextCache, load_guide, save_guide
 from .review import review_from_json
 
 log = logging.getLogger(__name__)
@@ -224,6 +225,45 @@ def create_app(
             c["review"] = None if not raw or "error" in raw else review_from_json(raw)
             c["review_error"] = raw.get("error", "")
         return templates.TemplateResponse(request, "activity.html", ctx(request, cycles=cycles))
+
+    # ---- guide & repo context -------------------------------------------
+    def context_repos(s: RuntimeSettings) -> list[str]:
+        """Repos the agents may act on: the configured list plus the board's."""
+        repos = {r.lower(): r for r in BoardCache(db, runner.github).repos(scope_for(s))}
+        repos.update({r.lower(): r for r in s.repo_list})
+        return sorted(repos.values(), key=str.lower)
+
+    @app.get("/guide", response_class=HTMLResponse)
+    def guide_page(request: Request, saved: int = 0, template: int = 0):
+        s = db.runtime_settings(env)
+        guide = load_guide(env.resolved_guide_path)
+        contexts = {c["repo"].lower(): c for c in RepoContextCache(db, runner.github).list_cached()}
+        return templates.TemplateResponse(
+            request,
+            "guide.html",
+            ctx(
+                request,
+                guide=guide,
+                saved=saved,
+                use_template=bool(template) and guide.is_blank,
+                template=GUIDE_TEMPLATE,
+                max_chars=GUIDE_MAX_CHARS,
+                repos=context_repos(s),
+                contexts=contexts,
+            ),
+        )
+
+    @app.post("/guide")
+    def save_guide_route(text: str = Form("")):
+        save_guide(env.resolved_guide_path, text)
+        return redirect("/guide?saved=1")
+
+    @app.post("/guide/refresh-context")
+    def refresh_context():
+        s = db.runtime_settings(env)
+        if s.repo_context_enabled:
+            run_bg(RepoContextCache(db, runner.github).get, context_repos(s), True)
+        return redirect("/guide")
 
     @app.get("/settings", response_class=HTMLResponse)
     def settings_page(request: Request, saved: int = 0):

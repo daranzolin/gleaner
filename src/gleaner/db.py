@@ -104,6 +104,15 @@ CREATE TABLE IF NOT EXISTS board_meta (
     item_count INTEGER NOT NULL DEFAULT 0
 );
 
+-- What each repo is for, from GitHub (description, topics, README opening).
+CREATE TABLE IF NOT EXISTS repo_context (
+    repo TEXT PRIMARY KEY,
+    description TEXT NOT NULL DEFAULT '',
+    topics TEXT NOT NULL DEFAULT '[]',
+    readme_excerpt TEXT NOT NULL DEFAULT '',
+    fetched_at TEXT NOT NULL
+);
+
 CREATE TABLE IF NOT EXISTS settings (
     key TEXT PRIMARY KEY,
     value TEXT NOT NULL
