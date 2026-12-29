@@ -13,6 +13,11 @@
       {% else %}Token can't edit Projects (scopes: {{ health.gh_scopes|join(', ') or 'none' }}). Run <code>gh auth refresh -s project</code> so Gleaner can add issues to the board and set statuses.{% endif %}
     </li>
     <li class="{{ 'ok' if health.agent_ok else 'bad' }}">Agent backend: {{ health.agent_msg }}</li>
+    <li class="muted">Board cache:
+      {% if health.board.synced_at %}
+        {{ health.board.open }} open of {{ health.board.total }} items, synced <time class="rel" datetime="{{ health.board.synced_at }}">{{ health.board.synced_at[:16].replace('T',' ') }}</time>{% if health.board.pending_changes %}; {{ health.board.pending_changes }} change(s) the agent hasn't seen yet{% endif %}
+      {% else %}not synced yet (fills on the next cycle){% endif %}
+    </li>
     <li class="muted">Database: <code>{{ health.db_path }}</code></li>
     <li class="muted">Workspace (clones &amp; worktrees): <code>{{ health.workspace }}</code></li>
   </ul>
@@ -72,6 +77,7 @@
     <label class="check"><input type="checkbox" name="scheduler_enabled" {{ 'checked' if settings.scheduler_enabled }}> <span>Check in the background</span></label>
     <label>Every (minutes) <input name="interval_minutes" type="number" min="1" value="{{ settings.interval_minutes }}"></label>
     <label class="check"><input type="checkbox" name="review_board_without_notes" {{ 'checked' if settings.review_board_without_notes }}> <span>Review the board even when there are no new notes (costs a model call every interval)</span></label>
+    <label class="check"><input type="checkbox" name="planner_lookups" {{ 'checked' if settings.planner_lookups }}> <span>Let the agent ask for full items (description + comments) before planning — at most one extra model call per cycle, only when it asks</span></label>
     <label class="check"><input type="checkbox" name="allow_prs" {{ 'checked' if settings.allow_prs }}> <span>Allow draft pull requests</span></label>
     <div class="two">
       <label>Max actions per cycle <input name="max_actions_per_cycle" type="number" min="0" value="{{ settings.max_actions_per_cycle }}"></label>

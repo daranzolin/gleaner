@@ -19,6 +19,7 @@ from pydantic import BaseModel
 from starlette.middleware.base import BaseHTTPMiddleware
 
 from .agents import BACKENDS, make_backend
+from .board import BoardCache, scope_for
 from .config import Env, RuntimeSettings, get_env
 from .cycle import CycleRunner
 from .db import NOTE_KINDS, Database
@@ -157,6 +158,7 @@ def create_app(
             "agent_msg": agent_msg,
             "db_path": str(env.resolved_db_path),
             "workspace": str(env.resolved_workspace_dir),
+            "board": BoardCache(db, gh).stats(scope_for(s)),
         }
         return templates.TemplateResponse(
             request,

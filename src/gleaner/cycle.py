@@ -1,5 +1,6 @@
-"""One Gleaner cycle: claim new notes -> snapshot the board -> ask the agent for
-a plan -> validate it against guardrails -> execute (or dry-run) -> record.
+"""One Gleaner cycle: sync the board cache -> claim new notes -> ask the
+agent for a plan (optionally with one round of item lookups) -> validate it
+against guardrails -> execute (or dry-run) -> record.
 
 ``CycleRunner.run`` is safe to call from the scheduler and the "Run now"
 button at the same time: only one cycle runs at once.
@@ -14,6 +15,7 @@ import threading
 from collections.abc import Callable
 
 from .agents import AgentBackend, AgentError, make_backend
+from .board import BoardCache, BoardSnapshot, related_items
 from .config import Env, RuntimeSettings
 from .db import Database
 from .github import GLEANER_LABEL, BoardItem, GhError, GitHub, ProjectInfo
@@ -24,6 +26,7 @@ from .workspace import GitError, Workspace, protected_changes
 log = logging.getLogger(__name__)
 
 _NUM = re.compile(r"/(?:issues|pull)/(\d+)")
+MAX_LOOKUPS = 8
 
 
 def number_from_url(url: str) -> int | None:
@@ -45,6 +48,7 @@ class CycleRunner:
         self.github = github or GitHub()
         self.backend_factory = backend_factory
         self.workspace = workspace or Workspace(env.resolved_workspace_dir, self.github)
+        self.board = BoardCache(db, self.github)
         self._lock = threading.Lock()
 
     @property
@@ -64,8 +68,13 @@ class CycleRunner:
     # ------------------------------------------------------------------
     def _run(self, trigger: str) -> int | None:
         s = self.db.runtime_settings(self.env)
-        if trigger == "schedule" and self.db.note_counts()["new"] == 0 and not s.review_board_without_notes:
-            return None
+        has_notes = self.db.note_counts()["new"] > 0
+        if not has_notes and not s.review_board_without_notes:
+            if trigger == "schedule":
+                return None
+            cid = self.db.start_cycle(trigger, s.agent_backend, s.dry_run)
+            self.db.finish_cycle(cid, "skipped", summary="No new notes.")
+            return cid
 
         try:
             backend = self.backend_factory(s)
@@ -74,44 +83,47 @@ class CycleRunner:
             self.db.finish_cycle(cid, "error", error=str(e))
             return cid
 
+        # Sync before claiming notes: if GitHub is unreachable, notes stay queued.
+        try:
+            snap = self.board.sync(s)
+        except (GhError, OSError) as e:
+            log.warning("Board sync failed: %s", e)
+            cid = self.db.start_cycle(trigger, backend.name, s.dry_run)
+            self.db.finish_cycle(cid, "error", error=f"Could not read the board: {e}"[:4000])
+            return cid
+
+        if not has_notes and (snap.first_look or not snap.changes):
+            # Board-review mode is only worth a model call when the board moved.
+            if snap.first_look:
+                self.board.mark_planned(snap.scope, snap.seq)  # baseline for next time
+            if trigger == "schedule":
+                return None
+            cid = self.db.start_cycle(trigger, backend.name, s.dry_run)
+            self.db.finish_cycle(cid, "skipped", summary="No new notes and no board changes.")
+            return cid
+
         cid = self.db.start_cycle(trigger, backend.name, s.dry_run)
         notes = self.db.claim_new_notes(cid)
         self.db.update_cycle(cid, note_ids=[n["id"] for n in notes])
-        if not notes and not s.review_board_without_notes:
-            self.db.finish_cycle(cid, "skipped", summary="No new notes.")
-            return cid
 
         cost = 0.0
         try:
-            project, board = self._snapshot(s)
-            allowed = set(s.repo_list) | {b.repo for b in board if b.repo}
-            prompt = build_plan_prompt(
-                notes=notes,
-                board=board,
-                repos=sorted(allowed),
-                statuses=project.status_names if project else [],
-                max_actions=s.max_actions_per_cycle,
-                max_prs=s.max_prs_per_cycle,
-                allow_prs=s.allow_prs,
-            )
-            result = backend.plan(prompt, PLAN_SCHEMA, cwd=self.workspace.root)
-            cost += result.cost_usd
-            plan = parse_plan(result.data, {n["id"] for n in notes})
+            allowed = set(s.repo_list) | snap.repos
+            plan, data, cost = self._plan(cid, s, backend, notes, snap, allowed)
+            # The planner has now seen this board state.
+            self.board.mark_planned(snap.scope, snap.seq)
             apply_guardrails(
                 plan,
                 allowed_repos=allowed,
                 max_actions=s.max_actions_per_cycle,
                 max_prs=s.max_prs_per_cycle,
                 allow_prs=s.allow_prs,
-                can_set_status=project is not None,
+                can_set_status=snap.project is not None,
             )
             self.db.update_cycle(
-                cid,
-                summary=plan.summary,
-                plan_json=json.dumps(result.data, indent=1),
-                cost_usd=cost,
+                cid, summary=plan.summary, plan_json=json.dumps(data, indent=1), cost_usd=cost
             )
-            results, extra_cost = self._execute(cid, s, plan, project, board, backend)
+            results, extra_cost = self._execute(cid, s, plan, snap.project, snap.items, backend)
             cost += extra_cost
             self._resolve_notes(cid, notes, plan, results, s.dry_run)
         except (AgentError, GhError, GitError, OSError, ValueError) as e:
@@ -123,14 +135,54 @@ class CycleRunner:
         self.db.finish_cycle(cid, "ok", cost_usd=cost)
         return cid
 
-    def _snapshot(self, s: RuntimeSettings) -> tuple[ProjectInfo | None, list[BoardItem]]:
-        if s.project_configured:
-            project = self.github.project_info(s.project_owner, s.project_number)
-            return project, self.github.project_items(s.project_owner, s.project_number)
-        board: list[BoardItem] = []
-        for repo in s.repo_list:
-            board.extend(self.github.repo_issues(repo))
-        return None, board
+    def _plan(
+        self,
+        cid: int,
+        s: RuntimeSettings,
+        backend: AgentBackend,
+        notes: list[dict],
+        snap: BoardSnapshot,
+        allowed: set[str],
+    ) -> tuple[Plan, dict, float]:
+        """Ask for a plan. If the planner requests lookups, Gleaner fetches those
+        items and asks once more; the second answer is final either way."""
+        common = {
+            "notes": notes,
+            "snapshot": snap,
+            "related": related_items(notes, snap.open_items),
+            "repos": sorted(allowed),
+            "statuses": snap.project.status_names if snap.project else [],
+            "max_actions": s.max_actions_per_cycle,
+            "max_prs": s.max_prs_per_cycle,
+            "allow_prs": s.allow_prs,
+        }
+        note_ids = {n["id"] for n in notes}
+        prompt = build_plan_prompt(**common, max_lookups=MAX_LOOKUPS if s.planner_lookups else 0)
+        result = backend.plan(prompt, PLAN_SCHEMA, cwd=self.workspace.root)
+        cost, chars = result.cost_usd, len(prompt)
+        plan = parse_plan(result.data, note_ids)
+
+        allowed_lower = {a.lower() for a in allowed}
+        wanted = [(r, n) for r, n in plan.lookups if r.lower() in allowed_lower][:MAX_LOOKUPS]
+        if s.planner_lookups and wanted:
+            found = self._lookup(wanted)
+            prompt = build_plan_prompt(**common, looked_up=found)
+            result = backend.plan(prompt, PLAN_SCHEMA, cwd=self.workspace.root)
+            cost += result.cost_usd
+            chars += len(prompt)
+            plan = parse_plan(result.data, note_ids)
+            self.db.update_cycle(cid, lookups=len(found))
+        self.db.update_cycle(cid, prompt_chars=chars)
+        return plan, result.data, cost
+
+    def _lookup(self, refs: list[tuple[str, int]]) -> list[dict]:
+        found = []
+        for repo, number in refs:
+            try:
+                found.append(self.github.item_context(repo, number))
+            except GhError as e:
+                found.append({"ref": f"{repo}#{number}", "error": f"could not fetch: {e}"[:300]})
+        return found
 
     # ------------------------------------------------------------------
     def _execute(

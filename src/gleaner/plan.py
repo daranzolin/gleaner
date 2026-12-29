@@ -6,6 +6,7 @@ guardrails (repo allowlist, per-cycle limits) before anything touches GitHub.
 
 from __future__ import annotations
 
+import re
 from dataclasses import dataclass, field
 
 ACTION_TYPES = ("create_issue", "comment", "open_pr", "set_status")
@@ -47,6 +48,11 @@ PLAN_SCHEMA: dict = {
                 "additionalProperties": False,
             },
         },
+        "lookups": {
+            "type": "array",
+            "description": "Items to fetch in full before planning, as owner/name#number.",
+            "items": {"type": "string"},
+        },
         "note_outcomes": {
             "type": "array",
             "items": {
@@ -61,7 +67,7 @@ PLAN_SCHEMA: dict = {
             },
         },
     },
-    "required": ["summary", "actions", "note_outcomes"],
+    "required": ["summary", "actions", "note_outcomes", "lookups"],
     "additionalProperties": False,
 }
 
@@ -93,6 +99,7 @@ class Plan:
     summary: str
     actions: list[Action]
     outcomes: list[NoteOutcome]
+    lookups: list[tuple[str, int]] = field(default_factory=list)
 
 
 class PlanError(ValueError):
@@ -142,7 +149,25 @@ def parse_plan(data: dict, valid_note_ids: set[int]) -> Plan:
             continue
         seen.add(nid)
         outcomes.append(NoteOutcome(nid, outcome, str(raw.get("message", ""))))
-    return Plan(summary=str(data.get("summary", "")), actions=actions, outcomes=outcomes)
+    return Plan(
+        summary=str(data.get("summary", "")),
+        actions=actions,
+        outcomes=outcomes,
+        lookups=parse_lookups(data.get("lookups") or []),
+    )
+
+
+_LOOKUP = re.compile(r"^(?:https://github\.com/)?([\w.-]+/[\w.-]+?)(?:#|/(?:issues|pull)/)(\d+)$")
+
+
+def parse_lookups(raw: list) -> list[tuple[str, int]]:
+    """'owner/name#12' or an issue/PR URL -> ('owner/name', 12); junk dropped."""
+    out: list[tuple[str, int]] = []
+    for r in raw:
+        m = _LOOKUP.match(str(r).strip())
+        if m and (m.group(1), int(m.group(2))) not in out:
+            out.append((m.group(1), int(m.group(2))))
+    return out
 
 
 def _shape_problem(a: Action) -> str:

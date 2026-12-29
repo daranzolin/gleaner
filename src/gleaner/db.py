@@ -44,6 +44,8 @@ CREATE TABLE IF NOT EXISTS cycles (
     plan_json TEXT NOT NULL DEFAULT '',
     error TEXT NOT NULL DEFAULT '',
     cost_usd REAL NOT NULL DEFAULT 0,
+    prompt_chars INTEGER NOT NULL DEFAULT 0,
+    lookups INTEGER NOT NULL DEFAULT 0,
     started_at TEXT NOT NULL,
     finished_at TEXT
 );
@@ -65,6 +67,38 @@ CREATE TABLE IF NOT EXISTS actions (
 );
 CREATE INDEX IF NOT EXISTS actions_cycle ON actions(cycle_id);
 
+-- Local copy of the board, so each cycle can tell what changed and send the
+-- planner a compact index instead of every item in full.
+CREATE TABLE IF NOT EXISTS board_items (
+    scope TEXT NOT NULL,          -- "project:owner/N" or "repos:a/b,c/d"
+    item_key TEXT NOT NULL,       -- board item id, or repo#number
+    item_id TEXT NOT NULL DEFAULT '',
+    type TEXT NOT NULL DEFAULT '',
+    repo TEXT NOT NULL DEFAULT '',
+    number INTEGER,
+    title TEXT NOT NULL DEFAULT '',
+    status TEXT NOT NULL DEFAULT '',
+    url TEXT NOT NULL DEFAULT '',
+    labels TEXT NOT NULL DEFAULT '[]',
+    body TEXT NOT NULL DEFAULT '',
+    content_hash TEXT NOT NULL DEFAULT '',
+    first_seen_at TEXT NOT NULL,
+    changed_at TEXT NOT NULL,     -- for display; comparisons use the seq columns
+    changed_seq INTEGER NOT NULL, -- sync number at which it was added or last changed
+    changed_fields TEXT NOT NULL DEFAULT '[]',
+    last_seen_at TEXT NOT NULL,
+    removed_seq INTEGER,          -- sync number at which it left the board
+    PRIMARY KEY (scope, item_key)
+);
+
+CREATE TABLE IF NOT EXISTS board_meta (
+    scope TEXT PRIMARY KEY,
+    sync_seq INTEGER NOT NULL DEFAULT 0,     -- increments on every successful fetch
+    synced_at TEXT,
+    planned_seq INTEGER NOT NULL DEFAULT 0,  -- the sync the planner last saw (0 = never)
+    item_count INTEGER NOT NULL DEFAULT 0
+);
+
 CREATE TABLE IF NOT EXISTS settings (
     key TEXT PRIMARY KEY,
     value TEXT NOT NULL
@@ -82,6 +116,7 @@ class Database:
         self.path.parent.mkdir(parents=True, exist_ok=True)
         with self.connect() as conn:
             conn.executescript(SCHEMA)
+            _migrate(conn)
 
     @contextmanager
     def connect(self) -> Iterator[sqlite3.Connection]:
@@ -323,6 +358,20 @@ class Database:
 
     def runtime_settings(self, env: Env) -> RuntimeSettings:
         return RuntimeSettings.from_sources(env, self.stored_settings())
+
+
+# Columns added after the first release: (table, column, definition).
+_ADDED_COLUMNS = [
+    ("cycles", "prompt_chars", "INTEGER NOT NULL DEFAULT 0"),
+    ("cycles", "lookups", "INTEGER NOT NULL DEFAULT 0"),
+]
+
+
+def _migrate(conn: sqlite3.Connection) -> None:
+    for table, column, definition in _ADDED_COLUMNS:
+        cols = {r["name"] for r in conn.execute(f"PRAGMA table_info({table})")}
+        if column not in cols:
+            conn.execute(f"ALTER TABLE {table} ADD COLUMN {column} {definition}")
 
 
 def _decode_action(row: sqlite3.Row) -> dict:

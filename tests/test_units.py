@@ -3,6 +3,7 @@ from __future__ import annotations
 import json
 import subprocess
 import sys
+from pathlib import Path
 
 import pytest
 
@@ -62,6 +63,14 @@ def test_runtime_settings_precedence(tmp_path):
     assert s.interval_minutes == 5
     assert s.dry_run is False
     assert s.repo_list == ["a/b", "c/d", "e/f"]
+
+
+def test_blank_home_falls_back_to_default(monkeypatch):
+    monkeypatch.setenv("GLEANER_HOME", "")
+    monkeypatch.setenv("GLEANER_DB_PATH", " ")
+    env = Env(_env_file=None)
+    assert env.home == Path.home() / ".gleaner"
+    assert env.resolved_db_path == Path.home() / ".gleaner" / "gleaner.db"
 
 
 def test_parse_board_item_shapes():
