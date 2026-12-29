@@ -1,6 +1,6 @@
 // Small progressive enhancements; every page works without JS.
 (function () {
-  // Cmd/Ctrl+Enter submits the capture form (and any edit form).
+  // Cmd/Ctrl+Enter submits the form a textarea belongs to.
   document.addEventListener("keydown", (e) => {
     if (e.key === "Enter" && (e.metaKey || e.ctrlKey) && e.target.tagName === "TEXTAREA") {
       e.preventDefault();
@@ -8,10 +8,15 @@
     }
   });
 
-  // Confirm destructive actions.
+  // Confirm destructive actions (whole forms, or single submit buttons).
   document.querySelectorAll("form[data-confirm]").forEach((f) =>
     f.addEventListener("submit", (e) => {
       if (!confirm(f.dataset.confirm)) e.preventDefault();
+    })
+  );
+  document.querySelectorAll("button[data-confirm]").forEach((b) =>
+    b.addEventListener("click", (e) => {
+      if (!confirm(b.dataset.confirm)) e.preventDefault();
     })
   );
 
@@ -34,7 +39,7 @@
   tick();
   setInterval(tick, 30000);
 
-  // Show only the selected backend's options on the Settings page.
+  // Settings: show only the selected backend's options.
   const sel = document.getElementById("agent_backend");
   if (sel) {
     const sync = () =>
@@ -45,20 +50,94 @@
     sync();
   }
 
-  // While the agent works, poll and reload when it finishes (unless typing).
+  // ---- plan approval ------------------------------------------------------
+  const decide = document.getElementById("decide");
+  if (decide) {
+    const btn = document.getElementById("approve-btn");
+    const boxes = [...decide.querySelectorAll('input[name="approve"]')];
+    const sync = () => {
+      const n = boxes.filter((b) => b.checked).length;
+      btn.textContent = n ? `Approve ${n} action${n === 1 ? "" : "s"}` : "Approve none";
+      btn.title = n ? "" : "Declines every action; notes are marked as not actioned";
+    };
+    boxes.forEach((b) => b.addEventListener("change", sync));
+    sync();
+
+    // "Use the reviewer's version" fills the edit fields and opens them.
+    decide.querySelectorAll(".use-suggestion").forEach((b) =>
+      b.addEventListener("click", () => {
+        const id = b.dataset.aid;
+        const card = document.getElementById(`pa-${id}`);
+        const title = decide.querySelector(`[name="title_${id}"]`);
+        const body = decide.querySelector(`[name="body_${id}"]`);
+        if (b.dataset.title && title) title.value = b.dataset.title;
+        if (b.dataset.body && body) body.value = b.dataset.body;
+        const box = card.querySelector('input[name="approve"]');
+        if (box && !box.checked) { box.checked = true; sync(); }
+        card.querySelector("details.pa-more").open = true;
+        b.textContent = "Reviewer's version applied";
+        b.disabled = true;
+      })
+    );
+  }
+
+  // "Revise…" opens the feedback box.
+  document.querySelectorAll("[data-open]").forEach((a) =>
+    a.addEventListener("click", (e) => {
+      const target = document.getElementById(a.dataset.open);
+      if (!target) return;
+      e.preventDefault();
+      target.open = true;
+      target.scrollIntoView({ behavior: "smooth", block: "nearest" });
+      const ta = target.querySelector("textarea");
+      ta && ta.focus();
+    })
+  );
+
+  // ---- cross-highlight: a plan action <-> the notes it came from ----------
+  const noteEl = (id) => document.querySelector(`.note[data-note="${id}"]`);
+  const clear = () => document.querySelectorAll(".hl").forEach((el) => el.classList.remove("hl"));
+  document.querySelectorAll(".pa[data-notes]").forEach((card) => {
+    const ids = card.dataset.notes.split(",").filter(Boolean);
+    const on = () => { clear(); ids.forEach((id) => noteEl(id)?.classList.add("hl")); };
+    card.addEventListener("mouseenter", on);
+    card.addEventListener("focusin", on);
+    card.addEventListener("mouseleave", clear);
+  });
+  document.querySelectorAll(".note[data-note]").forEach((note) => {
+    const id = note.dataset.note;
+    note.addEventListener("mouseenter", () => {
+      clear();
+      document.querySelectorAll(".pa[data-notes]").forEach((card) => {
+        if (card.dataset.notes.split(",").includes(id)) card.classList.add("hl");
+      });
+    });
+    note.addEventListener("mouseleave", clear);
+  });
+  document.querySelectorAll("[data-note-link]").forEach((a) =>
+    a.addEventListener("click", () => {
+      const n = noteEl(a.dataset.noteLink);
+      if (n) { clear(); n.classList.add("hl"); }
+    })
+  );
+
+  // ---- live updates while Gleaner works ------------------------------------
+  // Reload when the stage changes (e.g. planning -> needs your decision),
+  // but never while the user is typing.
   const state = document.getElementById("agent-state");
-  if (state && state.dataset.running === "true") {
+  const busy = ["planning", "reviewing", "executing"];
+  if (state && busy.includes(state.dataset.stage)) {
+    const start = state.dataset.stage;
     const poll = setInterval(async () => {
       try {
-        const r = await fetch("/api/status");
-        const s = await r.json();
-        const typing = document.activeElement && ["TEXTAREA", "INPUT"].includes(document.activeElement.tagName)
-          && document.activeElement.value;
-        if (!s.running && !typing) {
+        const s = await (await fetch("/api/status")).json();
+        const el = document.activeElement;
+        const typing = el && ["TEXTAREA", "INPUT"].includes(el.tagName) && el.value;
+        if (s.stage !== start && !typing) {
           clearInterval(poll);
           location.reload();
         }
       } catch (_) { /* server restarting */ }
-    }, 4000);
+    }, 3000);
   }
 })();

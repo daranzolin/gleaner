@@ -72,8 +72,21 @@
   </section>
 
   <section class="card">
+    <h2>Review &amp; approval</h2>
+    <label>When a plan is ready
+      <select name="approval_mode">
+        {% for key, label in [('always', 'Always wait for my approval (recommended)'), ('auto_when_clean', 'Run it if the reviewer has no concerns; otherwise wait'), ('never', "Don't ask — run it (reviewer “drop” verdicts are skipped)")] %}
+        <option value="{{ key }}" {{ 'selected' if settings.approval_mode == key }}>{{ label }}</option>
+        {% endfor %}
+      </select>
+    </label>
+    <label class="check"><input type="checkbox" name="reviewer_enabled" {{ 'checked' if settings.reviewer_enabled }}> <span><strong>Reviewer</strong> — a second agent pass critiques each plan: duplicates, unnecessary work, shaky implementation, scope drift (one extra model call per plan)</span></label>
+    <label class="check"><input type="checkbox" name="review_prs" {{ 'checked' if settings.review_prs }}> <span>Review each PR's diff before it's pushed; a <em>block</em> verdict stops the push</span></label>
+  </section>
+
+  <section class="card">
     <h2>Schedule &amp; guardrails</h2>
-    <label class="check"><input type="checkbox" name="dry_run" {{ 'checked' if settings.dry_run }}> <span><strong>Dry run</strong> — plan and record, but send nothing to GitHub</span></label>
+    <label class="check"><input type="checkbox" name="dry_run" {{ 'checked' if settings.dry_run }}> <span><strong>Dry run</strong> — approved actions are recorded but nothing is sent to GitHub</span></label>
     <label class="check"><input type="checkbox" name="scheduler_enabled" {{ 'checked' if settings.scheduler_enabled }}> <span>Check in the background</span></label>
     <label>Every (minutes) <input name="interval_minutes" type="number" min="1" value="{{ settings.interval_minutes }}"></label>
     <label class="check"><input type="checkbox" name="review_board_without_notes" {{ 'checked' if settings.review_board_without_notes }}> <span>Review the board even when there are no new notes (costs a model call every interval)</span></label>

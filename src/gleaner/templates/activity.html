@@ -8,7 +8,7 @@
   <li class="card cycle cycle-{{ c.status }}">
     <div class="note-head">
       <strong>Cycle {{ c.id }}</strong>
-      <span class="pill {{ {'ok':'ok','error':'bad','running':'live','skipped':''}.get(c.status,'') }}">{{ c.status }}</span>
+      <span class="pill {{ {'ok':'ok','error':'bad','running':'live','planning':'live','reviewing':'live','executing':'live','awaiting_approval':'attn','rejected':'warn','skipped':''}.get(c.status,'') }}">{{ c.status.replace('_', ' ') }}</span>
       {% if c.dry_run %}<span class="pill warn">dry run</span>{% endif %}
       <span class="muted small">{{ c.trigger }} · {{ c.backend }}</span>
       <span class="spacer"></span>
@@ -17,6 +17,15 @@
       <time class="muted small rel" datetime="{{ c.started_at }}">{{ c.started_at[:16].replace('T',' ') }}</time>
     </div>
     {% if c.summary %}<p>{{ c.summary }}</p>{% endif %}
+    {% if c.feedback %}<p class="small"><span class="muted">Your feedback{{ ' (revision ' ~ c.revision ~ ')' if c.revision }}:</span> {{ c.feedback }}</p>{% endif %}
+    {% if c.review %}
+      <div class="agent-msg">
+        <strong>Reviewer:</strong> {{ c.review.assessment }}
+        {% if c.review.findings %}
+          <ul class="small">{% for f in c.review.findings %}<li><strong>{{ f.kind }}</strong> ({{ f.severity }}): {{ f.message }}{% if f.refs %} — {{ f.refs|join(', ') }}{% endif %}</li>{% endfor %}</ul>
+        {% endif %}
+      </div>
+    {% elif c.review_error %}<p class="small error">Reviewer failed: {{ c.review_error }}</p>{% endif %}
     {% if c.error %}<pre class="error">{{ c.error }}</pre>{% endif %}
     {% if c.actions %}
       <ul class="acts">

@@ -14,7 +14,12 @@ from typing import Any
 from .config import Env, RuntimeSettings
 
 NOTE_KINDS = ("todo", "thought", "instruction")
-NOTE_STATUSES = ("new", "processing", "done", "clarify", "skipped", "error")
+NOTE_STATUSES = ("new", "processing", "pending", "done", "clarify", "skipped", "error")
+# pending = in a plan that's waiting for the user's approval
+
+# Cycle lifecycle: planning -> reviewing -> awaiting_approval -> executing -> ok
+# (or error / rejected / skipped). "running" is the pre-approval name for planning.
+CYCLE_ACTIVE = ("running", "planning", "reviewing", "executing")
 MAX_ATTEMPTS = 3
 
 SCHEMA = """
@@ -258,17 +263,58 @@ class Database:
             conn.execute("DELETE FROM notes WHERE id=?", (note_id,))
 
     def reset_stuck(self) -> int:
-        """Notes left in ``processing`` by a crash go back to the queue."""
+        """Recover from a crash or restart. Plans awaiting approval survive;
+        cycles that were mid-flight are marked as interrupted."""
+        ts = now()
         with self.connect() as conn:
-            cur = conn.execute(
-                "UPDATE notes SET status='new', updated_at=? WHERE status='processing'", (now(),)
-            )
+            executing = [r["id"] for r in conn.execute("SELECT id FROM cycles WHERE status='executing'")]
+            for cid in executing:
+                # Some actions may already have run: don't silently re-plan.
+                conn.execute(
+                    "UPDATE notes SET status='error', agent_message=?, updated_at=?"
+                    " WHERE status='pending' AND last_cycle_id=?",
+                    (f"Interrupted while carrying out cycle {cid}; check Activity for what ran.", ts, cid),
+                )
             conn.execute(
                 "UPDATE cycles SET status='error', error='Interrupted (Gleaner restarted)',"
-                " finished_at=? WHERE status='running'",
-                (now(),),
+                f" finished_at=? WHERE status IN ({','.join('?' * len(CYCLE_ACTIVE))})",
+                (ts, *CYCLE_ACTIVE),
+            )
+            cur = conn.execute(
+                "UPDATE notes SET status='new', updated_at=? WHERE status='processing'"
+                " OR (status='pending' AND last_cycle_id NOT IN"
+                "     (SELECT id FROM cycles WHERE status='awaiting_approval'))",
+                (ts,),
             )
             return cur.rowcount
+
+    def pending_cycle(self) -> dict | None:
+        """The plan waiting for the user's decision, if any."""
+        with self.connect() as conn:
+            row = conn.execute(
+                "SELECT * FROM cycles WHERE status='awaiting_approval' ORDER BY id DESC LIMIT 1"
+            ).fetchone()
+            return dict(row) if row else None
+
+    def active_cycle(self) -> dict | None:
+        with self.connect() as conn:
+            row = conn.execute(
+                f"SELECT * FROM cycles WHERE status IN ({','.join('?' * len(CYCLE_ACTIVE))})"
+                " ORDER BY id DESC LIMIT 1",
+                CYCLE_ACTIVE,
+            ).fetchone()
+            return dict(row) if row else None
+
+    def cycle_notes(self, cycle_id: int, status: str = "pending") -> list[dict]:
+        with self.connect() as conn:
+            rows = conn.execute(
+                "SELECT * FROM notes WHERE last_cycle_id=? AND status=? ORDER BY id", (cycle_id, status)
+            )
+            return [dict(r) for r in rows]
+
+    def set_notes_status(self, note_ids: list[int], status: str, message: str | None = None) -> None:
+        for nid in note_ids:
+            self.set_note_status(nid, status, message)
 
     # ---- cycles & actions -----------------------------------------------
     def start_cycle(self, trigger: str, backend: str, dry_run: bool) -> int:
@@ -332,7 +378,9 @@ class Database:
         wanted = set(note_ids)
         with self.connect() as conn:
             # note_ids is a JSON array; filter in Python (small tables, personal tool).
-            for r in conn.execute("SELECT * FROM actions ORDER BY id DESC LIMIT 5000"):
+            for r in conn.execute(
+                "SELECT * FROM actions WHERE status != 'superseded' ORDER BY id DESC LIMIT 5000"
+            ):
                 a = _decode_action(r)
                 for nid in a["note_ids"]:
                     if nid in wanted:
@@ -364,6 +412,19 @@ class Database:
 _ADDED_COLUMNS = [
     ("cycles", "prompt_chars", "INTEGER NOT NULL DEFAULT 0"),
     ("cycles", "lookups", "INTEGER NOT NULL DEFAULT 0"),
+    # Reviewer + approval
+    ("cycles", "review_json", "TEXT NOT NULL DEFAULT ''"),
+    ("cycles", "outcomes_json", "TEXT NOT NULL DEFAULT '[]'"),
+    ("cycles", "revision", "INTEGER NOT NULL DEFAULT 0"),
+    ("cycles", "feedback", "TEXT NOT NULL DEFAULT ''"),
+    ("cycles", "decided_at", "TEXT"),
+    ("actions", "payload", "TEXT NOT NULL DEFAULT '{}'"),  # full Action, for deferred execution
+    ("actions", "review_verdict", "TEXT NOT NULL DEFAULT ''"),
+    ("actions", "review_note", "TEXT NOT NULL DEFAULT ''"),
+    ("actions", "suggested_title", "TEXT NOT NULL DEFAULT ''"),
+    ("actions", "suggested_body", "TEXT NOT NULL DEFAULT ''"),
+    ("actions", "edited", "INTEGER NOT NULL DEFAULT 0"),
+    ("actions", "revision", "INTEGER NOT NULL DEFAULT 0"),
 ]
 
 
@@ -377,4 +438,6 @@ def _migrate(conn: sqlite3.Connection) -> None:
 def _decode_action(row: sqlite3.Row) -> dict:
     d = dict(row)
     d["note_ids"] = json.loads(d.get("note_ids") or "[]")
+    if "payload" in d:
+        d["payload"] = json.loads(d.get("payload") or "{}")
     return d

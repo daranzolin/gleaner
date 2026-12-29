@@ -135,7 +135,7 @@ def parse_plan(data: dict, valid_note_ids: set[int]) -> Plan:
             pr_instructions=str(raw.get("pr_instructions", "")).strip(),
         )
         a.note_ids = [n for n in a.note_ids if n in valid_note_ids]
-        a.rejected = _shape_problem(a)
+        a.rejected = shape_problem(a)
         actions.append(a)
 
     outcomes: list[NoteOutcome] = []
@@ -170,7 +170,7 @@ def parse_lookups(raw: list) -> list[tuple[str, int]]:
     return out
 
 
-def _shape_problem(a: Action) -> str:
+def shape_problem(a: Action) -> str:
     if a.type not in ACTION_TYPES:
         return f"unknown action type {a.type!r}"
     if "/" not in a.repo:

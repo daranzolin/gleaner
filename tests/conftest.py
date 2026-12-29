@@ -100,6 +100,9 @@ class FakeWorkspace:
         p.mkdir(exist_ok=True)
         return Worktree(repo=repo, path=p, branch="gleaner/x-1", base="main", clone=self.root)
 
+    def diff(self, wt):
+        return "diff --git a/src/app.py b/src/app.py\n+changed\n"
+
     def changed_files(self, wt):
         return list(self.files)
 
@@ -151,6 +154,10 @@ def db(env) -> Database:
             "project_number": "1",
             "repos": "me/app",
             "dry_run": "false",
+            # Most tests exercise execution directly; approval tests opt back in.
+            "approval_mode": "never",
+            "reviewer_enabled": "false",
+            "review_prs": "false",
         }
     )
     return d

@@ -1,0 +1,193 @@
+{% set c = panel.cycle %}
+{% set st = panel.stage %}
+{% set r = panel.review %}
+{% set type_label = {'create_issue': 'New issue', 'comment': 'Comment', 'open_pr': 'Draft PR', 'set_status': 'Move on board'} %}
+{% set verdict_label = {'approve': 'Reviewer: looks right', 'revise': 'Reviewer: suggests changes', 'drop': 'Reviewer: recommends dropping'} %}
+{% set kind_label = {'duplicate': 'Duplicate', 'unnecessary': 'Unnecessary', 'scope': 'Scope', 'implementation': 'Implementation', 'missing': 'Missing', 'risk': 'Risk', 'board': 'Board hygiene'} %}
+
+<div class="gl-head">
+  <div class="gl-title"><span class="gl-mark" aria-hidden="true">❦</span> Gleaner</div>
+  <span class="stage stage-{{ st }}">{{ {'planning': 'Planning…', 'reviewing': 'Reviewing the plan…', 'executing': 'Carrying it out…', 'awaiting': 'Needs your decision', 'idle': 'Idle'}[st] }}</span>
+</div>
+
+{% if st in ('planning', 'reviewing', 'executing') %}
+  {% set order = ['planning', 'reviewing', 'decide', 'executing'] %}
+  <ol class="steps" aria-label="Progress">
+    {% for key, label in [('planning', 'Plan'), ('reviewing', 'Review'), ('decide', 'Your decision'), ('executing', 'Carry out')] %}
+      <li class="{{ 'now' if key == st else ('done' if order.index(key) < order.index(st) else '') }}">{{ label }}</li>
+    {% endfor %}
+  </ol>
+  {% if st != 'executing' %}
+    <p class="gl-wait muted">
+      {% if c and c.feedback and st == 'planning' %}Re-planning with your feedback…{% else %}Reading your notes and the board…{% endif %}
+      This usually takes under a minute.
+    </p>
+  {% endif %}
+{% endif %}
+
+{% if not c %}
+  <div class="gl-empty">
+    <p><strong>Nothing to review yet.</strong></p>
+    <p class="muted">Add notes on the left. Each cycle, Gleaner drafts a plan, has its reviewer pick it apart — duplicates, busywork, shaky implementation — and waits here for your OK before anything reaches GitHub.</p>
+  </div>
+{% elif st != 'planning' or panel.actions %}
+{% set awaiting = st == 'awaiting' %}
+{% if awaiting %}<form method="post" action="/cycles/{{ c.id }}/approve" id="decide">{% endif %}
+
+  {% if not awaiting and st == 'idle' %}
+    <p class="gl-last muted small">Last run: cycle {{ c.id }} · {{ c.status }}{% if c.decided_at %} · decided <time class="rel" datetime="{{ c.decided_at }}">{{ c.decided_at[:16].replace('T', ' ') }}</time>{% endif %} · <a href="/activity">history</a></p>
+  {% endif %}
+
+  {% if c.error %}<p class="gl-error">{{ c.error }}</p>{% endif %}
+
+  <section class="gl-block">
+    <h3 class="eyebrow">Plan
+      <span class="meta">{{ panel.notes|length }} note{{ 's' if panel.notes|length != 1 }}{% if c.revision %} · revision {{ c.revision }}{% endif %}{% if c.cost_usd %} · ${{ '%.3f'|format(c.cost_usd) }}{% endif %}</span>
+    </h3>
+    <p class="gl-summary">{{ c.summary or 'No summary.' }}</p>
+    {% if c.feedback %}<p class="gl-feedback"><span class="muted small">Your feedback:</span> {{ c.feedback }}</p>{% endif %}
+  </section>
+
+  <section class="gl-block review-block">
+    <h3 class="eyebrow">Review</h3>
+    {% if st == 'reviewing' %}
+      <p class="muted small">The reviewer is reading the plan…</p>
+    {% elif panel.review_error %}
+      <p class="gl-error">The reviewer couldn't finish ({{ panel.review_error }}). Read the plan with extra care.</p>
+    {% elif r %}
+      <p class="assessment">{{ r.assessment }}</p>
+      {% if r.findings %}
+        <ul class="findings">
+        {% for f in r.findings %}
+          {% set aid = panel.aid_by_index.get(f.action_index) %}
+          <li class="finding sev-{{ f.severity }}">
+            <span class="fk">{{ kind_label.get(f.kind, f.kind) }}</span>
+            <div class="fm">
+              {{ f.message }}
+              {% if f.refs or aid %}
+              <span class="refs">
+                {% for ref in f.refs %}{% set u = ref|ghlink %}{% if u %}<a href="{{ u }}" target="_blank" rel="noopener">{{ ref }}</a>{% else %}<code>{{ ref }}</code>{% endif %}{% endfor %}
+                {% if aid %}<a href="#pa-{{ aid }}" class="jump">see action ↓</a>{% endif %}
+              </span>
+              {% endif %}
+            </div>
+          </li>
+        {% endfor %}
+        </ul>
+      {% elif r.clean %}
+        <p class="clean">No concerns.</p>
+      {% endif %}
+      {% if r.questions %}
+        <div class="questions">
+          <strong>Questions for you</strong>
+          <ul>{% for q in r.questions %}<li>{{ q }}</li>{% endfor %}</ul>
+          {% if awaiting %}<p class="muted small">Answer them in <em>Revise</em> below.</p>{% endif %}
+        </div>
+      {% endif %}
+    {% elif settings.reviewer_enabled %}
+      <p class="muted small">No review for this cycle.</p>
+    {% else %}
+      <p class="muted small">The reviewer is turned off in Settings.</p>
+    {% endif %}
+  </section>
+
+  <section class="gl-block">
+    <h3 class="eyebrow">{{ 'Proposed actions' if awaiting else 'Actions' }} <span class="meta">{{ panel.actions|length }}</span></h3>
+    {% if not panel.actions %}<p class="muted small">No GitHub actions in this plan.</p>{% endif %}
+    {% for a in panel.actions %}
+      {% set p = a.payload or {} %}
+      {% set editable = awaiting and a.status == 'proposed' %}
+      <article class="pa st-{{ a.status }} rv-{{ a.review_verdict or 'none' }}" id="pa-{{ a.id }}" data-notes="{{ a.note_ids|join(',') }}">
+        <header class="pa-head">
+          {% if editable %}
+            <label class="pick" title="Include this action">
+              <input type="checkbox" name="approve" value="{{ a.id }}" {{ 'checked' if a.review_verdict != 'drop' }}>
+            </label>
+          {% endif %}
+          <span class="type type-{{ a.kind }}">{{ type_label.get(a.kind, a.kind) }}</span>
+          <code class="target">{{ a.repo }}{{ '#' ~ a.issue_number if a.issue_number }}</code>
+          <span class="spacer"></span>
+          {% if a.status not in ('proposed',) %}
+            <span class="a-status s-{{ a.status }}">{{ {'skipped': 'blocked', 'rejected': 'declined', 'dry_run': 'dry run', 'approved': 'queued'}.get(a.status, a.status) }}</span>
+          {% endif %}
+        </header>
+        <div class="pa-title">
+          {% if a.url %}<a href="{{ a.url }}" target="_blank" rel="noopener">{{ a.title or p.status or a.url }}</a>
+          {% else %}{{ a.title or ('Set status to “' ~ p.status ~ '”' if a.kind == 'set_status' else '') }}{% endif %}
+        </div>
+
+        {% if a.review_verdict %}
+          <div class="rv rv-{{ a.review_verdict }}">
+            <span class="rv-label">{{ verdict_label.get(a.review_verdict) }}</span>
+            {% if a.review_note %}<span class="rv-note">{{ a.review_note }}</span>{% endif %}
+            {% if editable and (a.suggested_title or a.suggested_body) %}
+              <button type="button" class="btn small ghost use-suggestion" data-aid="{{ a.id }}"
+                data-title="{{ a.suggested_title }}" data-body="{{ a.suggested_body }}">Use the reviewer's version</button>
+            {% endif %}
+          </div>
+        {% endif %}
+        {% if a.status in ('skipped', 'failed', 'rejected') and a.detail %}<p class="pa-detail">{{ a.detail }}</p>{% endif %}
+        {% if a.status in ('done',) and a.detail %}<p class="pa-detail muted">{{ a.detail }}</p>{% endif %}
+
+        <details class="pa-more">
+          <summary>{{ 'Edit' if editable else 'Details' }}</summary>
+          {% if editable %}
+            {% if a.kind != 'set_status' %}
+              <label>Title <input name="title_{{ a.id }}" value="{{ p.title }}"></label>
+              <label>{{ {'comment': 'Comment', 'open_pr': 'PR description (optional)'}.get(a.kind, 'Body') }}
+                <textarea name="body_{{ a.id }}" rows="{{ 3 if a.kind == 'open_pr' else 7 }}">{{ p.body }}</textarea></label>
+            {% endif %}
+            {% if a.kind == 'open_pr' %}
+              <label>Instructions for the coding agent
+                <textarea name="instr_{{ a.id }}" rows="6">{{ p.pr_instructions }}</textarea></label>
+            {% endif %}
+          {% else %}
+            {% if p.body %}<pre class="body">{{ p.body }}</pre>{% endif %}
+            {% if p.pr_instructions %}<p class="small"><strong>Coding instructions:</strong></p><pre class="body">{{ p.pr_instructions }}</pre>{% endif %}
+          {% endif %}
+          {% if a.rationale %}<p class="small"><strong>Why:</strong> {{ a.rationale }}</p>{% endif %}
+          {% if p.labels %}<p class="small"><strong>Labels:</strong> {{ p.labels|join(', ') }}</p>{% endif %}
+          {% if p.status and a.kind != 'set_status' %}<p class="small"><strong>Board status:</strong> {{ p.status }}</p>{% endif %}
+        </details>
+        {% if a.note_ids %}
+          <p class="cites">From {% for nid in a.note_ids %}<a href="#note-{{ nid }}" data-note-link="{{ nid }}">note {{ nid }}</a>{{ ', ' if not loop.last }}{% endfor %}</p>
+        {% endif %}
+      </article>
+    {% endfor %}
+  </section>
+
+  {% if panel.outcomes %}
+  <section class="gl-block">
+    <h3 class="eyebrow">Other notes</h3>
+    <ul class="outcomes">
+      {% for o in panel.outcomes %}
+        <li>
+          <span class="oc oc-{{ o.outcome }}">{{ {'no_action': 'No action', 'needs_clarification': 'Question', 'unaddressed': 'Not addressed'}.get(o.outcome, o.outcome) }}</span>
+          <div><a href="#note-{{ o.note_id }}" data-note-link="{{ o.note_id }}" class="quote">“{{ (o.note.body if o.note else 'note ' ~ o.note_id)|truncate(90) }}”</a>
+          <span class="muted">{{ o.message }}</span></div>
+        </li>
+      {% endfor %}
+    </ul>
+  </section>
+  {% endif %}
+
+{% if awaiting %}
+  <div class="decide-bar">
+    <button class="btn primary" type="submit" id="approve-btn">Approve selected</button>
+    <button class="btn ghost danger" type="submit" formaction="/cycles/{{ c.id }}/discard" formnovalidate
+      data-confirm="Discard this plan? Nothing is sent to GitHub, and its notes are marked “no action” (you can send them again).">Discard</button>
+    <span class="spacer"></span>
+    <a href="#revise" class="btn ghost" data-open="revise">Revise…</a>
+  </div>
+</form>
+<details class="revise" id="revise">
+  <summary>Revise with feedback</summary>
+  <form method="post" action="/cycles/{{ c.id }}/revise">
+    <textarea name="feedback" rows="3" required
+      placeholder="What should change? e.g. “Fold the CSV request into #19 instead of a new issue”, “No PR yet — issue only”, “Note 4 means the staging dashboard”"></textarea>
+    <div class="revise-row"><span class="muted small">Gleaner re-plans these notes with your feedback and the reviewer looks again.</span>
+      <button class="btn">Send back</button></div>
+  </form>
+</details>
+{% endif %}
+{% endif %}
