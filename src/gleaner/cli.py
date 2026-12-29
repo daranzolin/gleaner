@@ -91,6 +91,12 @@ def main(argv: list[str] | None = None) -> int:
             print(f"  - {a['kind']:<13} {a['status']:<8} {a['repo']} {a['title'] or ''} {a['url']}".rstrip())
             if a["detail"] and a["status"] in ("failed", "skipped"):
                 print(f"      {a['detail']}")
+            if a.get("review_verdict"):
+                print(f"      reviewer: {a['review_verdict']} - {a['review_note']}")
+        if c["status"] == "awaiting_approval":
+            print(
+                f"\nWaiting for your decision: open http://{env.host}:{env.port}/ to approve, revise, or discard."
+            )
         if c["error"]:
             print(f"error: {c['error']}", file=sys.stderr)
             return 1

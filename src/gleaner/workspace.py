@@ -82,6 +82,11 @@ class Workspace:
         files = {f for f in (out + committed).splitlines() if f.strip()}
         return sorted(files)
 
+    def diff(self, wt: Worktree) -> str:
+        """Everything the agent changed relative to the base branch."""
+        git(["add", "-A"], cwd=wt.path)
+        return git(["diff", "--cached", "--stat", "--patch", f"origin/{wt.base}"], cwd=wt.path)
+
     def commit_and_push(self, wt: Worktree, message: str) -> None:
         git(["add", "-A"], cwd=wt.path)
         if git(["diff", "--cached", "--name-only"], cwd=wt.path).strip():

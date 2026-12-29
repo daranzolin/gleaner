@@ -4,10 +4,16 @@
 
 You jot things down as they come: TODOs from a meeting, half-formed thoughts,
 direct instructions from your supervisor. Every so often, a background agent
-reads the new notes alongside your GitHub Project board. It files issues,
-comments on existing ones, moves items between statuses, and opens **draft**
-pull requests for small, well-specified changes. Anything it can't act on comes
-back to you as a question.
+reads the new notes alongside your GitHub Project board and drafts a plan: file
+issues, comment on existing ones, move items between statuses, open **draft**
+pull requests for small, well-specified changes.
+
+It doesn't just translate notes into tickets. A separate **reviewer** pass
+critiques every plan before you see it: duplicates of existing work,
+unnecessary tickets, shaky implementation, scope drift, private details leaking
+into GitHub. The plan and the critique appear side by side with your notes, and
+nothing reaches GitHub until you approve it. You can approve per action, edit
+first, send it back with feedback, or discard it.
 
 Gleaner is agent-agnostic. It ships with a [Claude Code](https://code.claude.com)
 backend, and you can plug in any other agent CLI from the Settings page.
@@ -16,15 +22,25 @@ backend, and you can plug in any other agent CLI from the Settings page.
  notes (web UI / CLI / API)
         │
         ▼
- ┌─────────────┐  every N min   ┌──────────────────────────┐
- │  SQLite DB  │ ─────────────▶ │ 1. snapshot board (gh)   │
- └─────────────┘                │ 2. agent: plan (JSON)    │
-        ▲                       │ 3. guardrails            │
-        │  outcomes, links      │ 4. execute via gh / git  │
-        └────────────────────── │    PRs: agent edits a    │
-                                │    worktree; Gleaner     │
-                                │    commits + opens draft │
-                                └──────────────────────────┘
+ ┌─────────────┐  every N min   ┌──────────────────────────────┐
+ │  SQLite DB  │ ─────────────▶ │ 1. sync board cache (gh)     │
+ └─────────────┘                │ 2. agent: plan (JSON)        │
+        ▲                       │ 3. guardrails                │
+        │                       │ 4. agent: review the plan    │
+        │                       └──────────────┬───────────────┘
+        │                                      ▼
+        │                       ┌──────────────────────────────┐
+        │                       │ you: approve / edit /        │
+        │                       │      revise / discard        │
+        │                       └──────────────┬───────────────┘
+        │  outcomes, links                     ▼
+        └────────────────────── ┌──────────────────────────────┐
+                                │ 5. execute via gh / git      │
+                                │    PRs: agent edits a        │
+                                │    worktree, reviewer reads  │
+                                │    the diff, Gleaner pushes  │
+                                │    a draft                   │
+                                └──────────────────────────────┘
 ```
 
 ## Quick start
@@ -44,9 +60,8 @@ Then open **Settings**:
    (from `github.com/users/<you>/projects/<N>`). Optionally list extra repos.
    Repos with items on the board are allowed automatically.
 2. **Agent**: keep *Claude Code*, or choose *Custom command* (see below).
-3. Leave **Dry run** on at first. Cycles plan and record everything on the
-   Activity page but send nothing to GitHub. When the plans look right, turn it
-   off and click **Requeue dry-run notes** on the Notes page.
+3. **Review & approval**: by default every plan waits for you. See
+   [Reviewing and approving plans](#reviewing-and-approving-plans).
 
 ### Capturing notes
 
@@ -57,20 +72,73 @@ Then open **Settings**:
   `curl -X POST localhost:8765/api/notes -H 'Content-Type: application/json' -d '{"body":"…","kind":"todo"}'`
 
 Other commands: `gleaner list [--status clarify]` and `gleaner run` (one
-cycle in the foreground, printing the plan and results).
+cycle in the foreground, printing the plan, the reviewer's verdicts, and where
+to approve).
 
 ### What happens to a note
 
 | Status | Meaning |
 |---|---|
 | Queued | Waiting for the next cycle |
-| Agent working | Claimed by a running cycle |
+| Planning | Claimed by a cycle that's planning right now |
+| In plan | Part of a plan waiting for your decision |
 | Done | Actioned. Links to the issues, comments, and PRs appear under the note |
 | Needs you | The agent asked a question. Answer inline and the note goes back to the queue |
 | No action | A thought with no work implied, with the agent's one-line reason |
 | Problem | Planned actions failed or were refused, or the note was retried 3 times |
 
-Each note has **Edit**, **Send to agent again**, and **Delete** controls.
+Each note has **Edit**, **Send to Gleaner again**, and **Delete** controls
+(not while it's in a pending plan).
+
+## Reviewing and approving plans
+
+The Notes page is split. Your notes are on the left. Gleaner's side, on the
+right (on top, on narrow screens), shows the current plan:
+
+- **Plan**: the planner's summary of what it wants to do and why.
+- **Review**: the reviewer's assessment, plus findings tagged *Duplicate*,
+  *Unnecessary*, *Implementation*, *Scope*, *Missing*, *Risk* or *Board hygiene*.
+  Each is marked high, warn or info, and links the board items involved.
+  Questions only you can answer are listed separately.
+- **Proposed actions**: one card per action, each with the reviewer's verdict.
+  - *Looks right*: pre-selected.
+  - *Suggests changes*: pre-selected, with **Use the reviewer's version** to adopt its rewrite.
+  - *Recommends dropping*: unselected by default.
+
+  Expand **Edit** to change a title, body, or the coding agent's instructions
+  before approving. Hovering a card highlights the notes it came from, and the
+  other way around.
+- **Other notes**: notes the plan answers with *no action* or a question, and
+  any it didn't address (those go back to the queue).
+
+Then decide:
+
+| Button | What happens |
+|---|---|
+| **Approve N actions** | Runs the selected actions, with your edits. Unselected ones are recorded as declined |
+| **Revise…** | Your feedback goes back to the planner along with its previous plan and the review. The new plan replaces the old one and is reviewed again |
+| **Discard** | Nothing is sent. Its notes are marked *no action* (you can send them again) |
+
+While a plan waits, the scheduler doesn't start another cycle; new notes queue
+up for the next one. Pending plans survive a restart.
+
+**Approval modes** (Settings → Review & approval):
+
+| Mode | Behavior |
+|---|---|
+| Always wait (default) | Every plan with actions waits for you |
+| Run if the reviewer has no concerns | Runs when every action is approved and there are no warn/high findings or questions; otherwise waits |
+| Don't ask | Runs immediately; actions the reviewer said to drop are skipped |
+
+**PR diff review.** For an approved draft PR, the reviewer also reads the coding
+agent's diff before anything is pushed. A *block* verdict stops the push and
+records why. *Concerns* are added to the PR description under "Gleaner review",
+so the human reviewer knows what to check.
+
+The reviewer costs one extra model call per plan, plus one per PR. It runs
+through the same agent backend as the planner, so it works with any backend.
+**Dry run** still exists: approved actions are recorded but nothing is sent to
+GitHub. With approval on by default, it's off by default.
 
 ## How a cycle works
 
@@ -101,7 +169,10 @@ Each note has **Edit**, **Send to agent again**, and **Delete** controls.
 4. **Guardrails** refuse an action whose repo is neither on the board nor in
    your list. They also enforce the per-cycle action and PR limits and the
    *Allow PRs* toggle.
-5. **Execute.** Gleaner makes every GitHub write itself through `gh`, using
+5. **Review, then wait.** The reviewer critiques the plan, and the plan waits for
+   your decision (see above). A failed review doesn't sink the plan; it's shown
+   as failed and never auto-runs.
+6. **Execute** the approved actions. Gleaner makes every GitHub write itself through `gh`, using
    your existing auth. Issues get a `gleaner` label and a footer naming the
    cycle and note, then go on the board. For `open_pr`, Gleaner:
    - cuts a fresh worktree on `gleaner/<slug>-<timestamp>` from the remote default branch
@@ -194,6 +265,9 @@ A note is effectively a command to an agent that can write to GitHub, so:
 - GitHub content (issue bodies, comments) is passed to the agent as data,
   fenced and labelled untrusted. The planner may only target allowed repos,
   and Gleaner, not the agent, makes every GitHub write.
+- Approve, revise, and discard are ordinary local POSTs with the same
+  cross-origin protection, so no web page can approve a plan for you. The
+  reviewer also checks that GitHub text doesn't leak note details.
 - Notes are treated as private. The planner is told not to mention their source
   (a meeting, a supervisor) in anything it writes to GitHub.
 - No tokens are stored. Gleaner uses `gh`'s and the agent CLI's own auth.
@@ -201,14 +275,14 @@ A note is effectively a command to an agent that can write to GitHub, so:
 ## Development
 
 ```sh
-uv run pytest          # 43 tests: cycle, board cache diffing + relevance, lookups, guardrails, real-git worktrees, web/CSRF, CLI
+uv run pytest          # 64 tests: cycle, review + approval flow, board cache, lookups, guardrails, real-git worktrees, web/CSRF, CLI
 uv run ruff check src tests && uv run ruff format src tests
 ```
 
 Layout: `config.py` (env + runtime settings), `db.py` (SQLite),
 `github.py` (`gh` wrapper), `workspace.py` (clones/worktrees),
-`board.py` (board cache, change tracking, relevance), `plan.py` (schema + guardrails), `prompts.py`, `cycle.py` (orchestrator),
-`agents/` (backends), `app.py` (FastAPI UI, API, scheduler), `cli.py`.
+`board.py` (board cache, change tracking, relevance), `plan.py` (schema + guardrails), `review.py` (reviewer schemas), `prompts.py`, `cycle.py` (orchestrator),
+`agents/` (backends), `app.py` (FastAPI split-screen UI, approval routes, API, scheduler), `cli.py`.
 
 Gleaner runs as a single-user local process. Running it as a shared or cloud
 service would need authentication, a hosted database, and service credentials

@@ -1,11 +1,14 @@
-"""FastAPI app: capture UI, activity log, settings, JSON API, and the
-background scheduler."""
+"""FastAPI app: the split-screen notes / Gleaner UI, plan approval, activity
+log, settings, JSON API, and the background scheduler."""
 
 from __future__ import annotations
 
 import asyncio
+import json
 import logging
+import re
 import threading
+from collections.abc import Callable
 from contextlib import asynccontextmanager
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
@@ -21,9 +24,10 @@ from starlette.middleware.base import BaseHTTPMiddleware
 from .agents import BACKENDS, make_backend
 from .board import BoardCache, scope_for
 from .config import Env, RuntimeSettings, get_env
-from .cycle import CycleRunner
+from .cycle import CycleRunner, Decision
 from .db import NOTE_KINDS, Database
 from .github import GitHub
+from .review import review_from_json
 
 log = logging.getLogger(__name__)
 HERE = Path(__file__).parent
@@ -57,14 +61,31 @@ class LocalOnlyMiddleware(BaseHTTPMiddleware):
         return await call_next(request)
 
 
+_REF = re.compile(r"^([\w.-]+/[\w.-]+)#(\d+)$")
+
+
+def gh_link(ref: str) -> str | None:
+    """'owner/name#12' -> its GitHub URL (GitHub redirects /issues/N to a PR)."""
+    m = _REF.match((ref or "").strip())
+    return f"https://github.com/{m.group(1)}/issues/{m.group(2)}" if m else None
+
+
+def _spawn(fn: Callable, *args) -> None:
+    threading.Thread(target=fn, args=args, daemon=True).start()
+
+
 def create_app(
     env: Env | None = None,
     runner: CycleRunner | None = None,
     start_scheduler: bool = True,
+    background: Callable | None = None,
 ) -> FastAPI:
+    """``background(fn, *args)`` runs long work (cycles, approvals); defaults
+    to a daemon thread. Tests pass a synchronous runner."""
     env = env or get_env()
     db = Database(env.resolved_db_path)
     runner = runner or CycleRunner(db, env)
+    run_bg = background or _spawn
     state = {"next_run": None, "last_tick": None}
 
     async def scheduler() -> None:
@@ -101,19 +122,77 @@ def create_app(
     app.add_middleware(LocalOnlyMiddleware)
     app.mount("/static", StaticFiles(directory=HERE / "static"), name="static")
     templates = Jinja2Templates(directory=HERE / "templates")
+    templates.env.filters["ghlink"] = gh_link
     app.state.db = db
     app.state.runner = runner
 
+    def stage() -> tuple[str, dict | None]:
+        """What Gleaner is doing: planning / reviewing / executing /
+        awaiting (a plan needs the user) / idle."""
+        active = db.active_cycle()
+        if active:
+            return ("planning" if active["status"] == "running" else active["status"]), active
+        pending = db.pending_cycle()
+        if pending:
+            return "awaiting", pending
+        return "idle", None
+
     def ctx(request: Request, **extra) -> dict:
         s = db.runtime_settings(env)
+        st, _ = stage()
         return {
             "request": request,
             "settings": s,
             "counts": db.note_counts(),
             "running": runner.running,
+            "stage": st,
             "next_run": state["next_run"],
             "kinds": NOTE_KINDS,
             **extra,
+        }
+
+    def panel() -> dict:
+        """Data for Gleaner's side of the split screen."""
+        st, cycle = stage()
+        if cycle is None:  # idle: show the latest cycle that did something
+            cycle = next((c for c in db.list_cycles(15) if c["status"] != "skipped"), None)
+        if cycle is None:
+            return {"stage": st, "cycle": None}
+        actions = [a for a in db.actions_for_cycle(cycle["id"]) if a["status"] != "superseded"]
+        raw = json.loads(cycle.get("review_json") or "{}")
+        review = None if not raw or "error" in raw else review_from_json(raw)
+        aid_by_index = {}  # reviewer findings point at plan indices
+        for f in raw.get("findings", []) if review else []:
+            if f.get("action_id"):
+                aid_by_index[f.get("action_index")] = f["action_id"]
+        note_ids = json.loads(cycle.get("note_ids") or "[]")
+        notes = {n["id"]: n for n in (db.get_note(i) for i in note_ids) if n}
+        raw_outcomes = json.loads(cycle.get("outcomes_json") or "[]")
+        outcomes = [
+            {**o, "note": notes.get(o["note_id"])} for o in raw_outcomes if o.get("outcome") != "actioned"
+        ]
+        if cycle.get("plan_json"):  # only meaningful once there is a plan
+            covered = {o["note_id"] for o in raw_outcomes}
+            outcomes += [
+                {
+                    "note_id": nid,
+                    "outcome": "unaddressed",
+                    "message": "The planner didn't address this note; it goes back to the queue.",
+                    "note": n,
+                }
+                for nid, n in notes.items()
+                if nid not in covered
+            ]
+        return {
+            "stage": st,
+            "cycle": cycle,
+            "actions": actions,
+            "proposed": [a for a in actions if a["status"] == "proposed"],
+            "review": review,
+            "review_error": raw.get("error", ""),
+            "aid_by_index": aid_by_index,
+            "outcomes": outcomes,
+            "notes": notes,
         }
 
     def redirect(url: str = "/") -> RedirectResponse:
@@ -122,7 +201,7 @@ def create_app(
     def kick(trigger: str) -> bool:
         if runner.running:
             return False
-        threading.Thread(target=runner.run, args=(trigger,), daemon=True).start()
+        run_bg(runner.run, trigger)
         return True
 
     # ---- pages ----------------------------------------------------------
@@ -131,7 +210,9 @@ def create_app(
         notes = db.list_notes(status or None)
         actions = db.actions_for_notes([n["id"] for n in notes])
         return templates.TemplateResponse(
-            request, "index.html", ctx(request, notes=notes, actions=actions, filter=status)
+            request,
+            "index.html",
+            ctx(request, notes=notes, actions=actions, filter=status, panel=panel()),
         )
 
     @app.get("/activity", response_class=HTMLResponse)
@@ -139,6 +220,9 @@ def create_app(
         cycles = db.list_cycles(50)
         for c in cycles:
             c["actions"] = db.actions_for_cycle(c["id"])
+            raw = json.loads(c.get("review_json") or "{}")
+            c["review"] = None if not raw or "error" in raw else review_from_json(raw)
+            c["review_error"] = raw.get("error", "")
         return templates.TemplateResponse(request, "activity.html", ctx(request, cycles=cycles))
 
     @app.get("/settings", response_class=HTMLResponse)
@@ -193,6 +277,10 @@ def create_app(
             raise HTTPException(404)
         if note["status"] == "processing":
             raise HTTPException(409, "The agent is working on this note right now")
+        if note["status"] == "pending":
+            raise HTTPException(
+                409, "This note is in a plan waiting for your decision: revise or discard it first"
+            )
         db.update_note(note_id, body, kind, source, repo_hint)
         return redirect()
 
@@ -206,6 +294,9 @@ def create_app(
 
     @app.post("/notes/{note_id}/requeue")
     def requeue(note_id: int):
+        note = db.get_note(note_id)
+        if note and note["status"] in ("pending", "processing"):
+            raise HTTPException(409, "This note is already in a plan")
         db.requeue_note(note_id)
         return redirect()
 
@@ -227,7 +318,54 @@ def create_app(
     @app.post("/run")
     def run_now():
         kick("manual")
-        return redirect("/activity")
+        return redirect("/")
+
+    # ---- decisions on a pending plan ------------------------------------
+    def pending_or_404(cycle_id: int) -> dict:
+        cycle = db.get_cycle(cycle_id)
+        if not cycle or cycle["status"] != "awaiting_approval":
+            raise HTTPException(409, "That plan isn't waiting for a decision any more")
+        if runner.running:
+            raise HTTPException(409, "Gleaner is busy; try again in a moment")
+        return cycle
+
+    @app.post("/cycles/{cycle_id}/approve")
+    async def approve(cycle_id: int, request: Request):
+        pending_or_404(cycle_id)
+        form = await request.form()
+        chosen = {str(v) for v in form.getlist("approve")}
+        decisions: dict[int, Decision] = {}
+        for a in db.actions_for_cycle(cycle_id):
+            if a["status"] != "proposed":
+                continue
+            aid = a["id"]
+
+            def field(name: str, aid: int = aid) -> str | None:
+                v = form.get(f"{name}_{aid}")
+                return None if v is None else str(v)
+
+            decisions[aid] = Decision(
+                approve=str(aid) in chosen,
+                title=field("title"),
+                body=field("body"),
+                pr_instructions=field("instr"),
+            )
+        run_bg(runner.approve, cycle_id, decisions)
+        return redirect()
+
+    @app.post("/cycles/{cycle_id}/revise")
+    def revise(cycle_id: int, feedback: str = Form(...)):
+        pending_or_404(cycle_id)
+        if not feedback.strip():
+            raise HTTPException(400, "Say what should change")
+        run_bg(runner.revise, cycle_id, feedback.strip())
+        return redirect()
+
+    @app.post("/cycles/{cycle_id}/discard")
+    def discard(cycle_id: int):
+        pending_or_404(cycle_id)
+        runner.discard(cycle_id)
+        return redirect()
 
     @app.post("/settings")
     async def save_settings(request: Request):
@@ -263,8 +401,11 @@ def create_app(
 
     @app.get("/api/status")
     def api_status():
+        st, cycle = stage()
         return {
             "running": runner.running,
+            "stage": st,
+            "cycle_id": cycle["id"] if cycle else None,
             "counts": db.note_counts(),
             "next_run": state["next_run"].isoformat() if state["next_run"] else None,
         }

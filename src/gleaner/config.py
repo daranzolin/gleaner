@@ -53,12 +53,15 @@ class Env(BaseSettings):
     repos: str = ""
     interval_minutes: int = 30
     scheduler_enabled: bool = True
-    dry_run: bool = True
+    dry_run: bool = False
     allow_prs: bool = True
     max_actions_per_cycle: int = 10
     max_prs_per_cycle: int = 1
     review_board_without_notes: bool = False
     planner_lookups: bool = True
+    approval_mode: str = "always"
+    reviewer_enabled: bool = True
+    review_prs: bool = True
 
     @property
     def resolved_db_path(self) -> Path:
@@ -87,12 +90,18 @@ class RuntimeSettings:
     repos: str = ""  # comma-separated owner/name allowlist
     interval_minutes: int = 30
     scheduler_enabled: bool = True
-    dry_run: bool = True
+    dry_run: bool = False  # approved actions are recorded but not sent to GitHub
     allow_prs: bool = True
     max_actions_per_cycle: int = 10
     max_prs_per_cycle: int = 1
     review_board_without_notes: bool = False
     planner_lookups: bool = True  # planner may ask Gleaner to fetch items in full
+    # "always": every plan waits for you. "auto_when_clean": run without asking
+    # when the reviewer approves every action and raises nothing. "never": run
+    # immediately (actions the reviewer marks "drop" are skipped).
+    approval_mode: str = "always"
+    reviewer_enabled: bool = True  # independent critique of each plan
+    review_prs: bool = True  # reviewer reads each PR diff before it's pushed
     extra: dict = field(default_factory=dict)
 
     @property
