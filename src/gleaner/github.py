@@ -7,6 +7,7 @@ a token itself. All calls pass argument lists (never a shell string).
 
 from __future__ import annotations
 
+import base64
 import hashlib
 import json
 import logging
@@ -229,6 +230,24 @@ class GitHub:
             for i in (data or [])
         ]
 
+    def repo_overview(self, repo: str) -> dict:
+        """Description, topics, and README text (empty if the repo has none)."""
+        meta = self.run_json(["repo", "view", repo, "--json", "description,repositoryTopics"])
+        meta = meta if isinstance(meta, dict) else {}
+        topics = [
+            t.get("name", "") if isinstance(t, dict) else str(t) for t in meta.get("repositoryTopics") or []
+        ]
+        try:
+            payload = self.run_json(["api", f"repos/{repo}/readme"])
+            readme = decode_readme(payload) if isinstance(payload, dict) else ""
+        except GhError:  # 404: no README
+            readme = ""
+        return {
+            "description": meta.get("description") or "",
+            "topics": [t for t in topics if t],
+            "readme": readme,
+        }
+
     def default_branch(self, repo: str) -> str:
         out = self.run(["repo", "view", repo, "--json", "defaultBranchRef", "-q", ".defaultBranchRef.name"])
         return out.strip() or "main"
@@ -317,6 +336,16 @@ class GitHub:
     def clone(self, repo: str, dest: Path) -> None:
         dest.parent.mkdir(parents=True, exist_ok=True)
         self.run(["repo", "clone", repo, str(dest), "--", "--filter=blob:none"])
+
+
+def decode_readme(payload: dict) -> str:
+    """GitHub's README endpoint returns the file base64-encoded."""
+    if payload.get("encoding") != "base64" or not payload.get("content"):
+        return str(payload.get("content") or "")
+    try:
+        return base64.b64decode(payload["content"]).decode("utf-8", errors="replace")
+    except (ValueError, TypeError):
+        return ""
 
 
 def parse_board_item(raw: dict) -> BoardItem:

@@ -11,7 +11,7 @@ from __future__ import annotations
 from dataclasses import asdict, dataclass, field
 
 VERDICTS = ("approve", "revise", "drop")
-FINDING_KINDS = ("duplicate", "unnecessary", "scope", "implementation", "missing", "risk", "board")
+FINDING_KINDS = ("duplicate", "unnecessary", "scope", "implementation", "missing", "guide", "risk", "board")
 SEVERITIES = ("info", "warn", "high")
 DIFF_VERDICTS = ("ok", "concerns", "block")
 

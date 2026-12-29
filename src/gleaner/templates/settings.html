@@ -82,6 +82,7 @@
     </label>
     <label class="check"><input type="checkbox" name="reviewer_enabled" {{ 'checked' if settings.reviewer_enabled }}> <span><strong>Reviewer</strong> — a second agent pass critiques each plan: duplicates, unnecessary work, shaky implementation, scope drift (one extra model call per plan)</span></label>
     <label class="check"><input type="checkbox" name="review_prs" {{ 'checked' if settings.review_prs }}> <span>Review each PR's diff before it's pushed; a <em>block</em> verdict stops the push</span></label>
+    <label class="check"><input type="checkbox" name="repo_context_enabled" {{ 'checked' if settings.repo_context_enabled }}> <span>Give the agents each repo's GitHub description, topics and README opening, alongside <a href="/guide">your guide</a></span></label>
   </section>
 
   <section class="card">

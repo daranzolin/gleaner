@@ -1,0 +1,65 @@
+{% extends "base.html" %}
+{% block title %}Guide · Gleaner{% endblock %}
+{% block content %}
+<h1>Guide</h1>
+<p class="muted">Brief Gleaner the way you'd brief a new teammate: what each repo is for, your conventions,
+what not to file. The planner follows it when routing and writing work, the reviewer flags plans that break it,
+and the coding agent sees it when making PRs.</p>
+{% if saved %}<p class="flash">Saved. It applies from the next plan.</p>{% endif %}
+
+<form method="post" action="/guide" class="card guide-form" id="guide-form">
+  <div class="guide-head">
+    <code class="small">{{ guide.path }}</code>
+    <span class="spacer"></span>
+    {% if guide.exists %}
+      <span class="muted small">{{ '{:,}'.format(guide.text|length) }} characters{% if guide.truncated %} — <strong class="warn-text">over the {{ '{:,}'.format(max_chars) }}-character limit; only the start is used</strong>{% endif %}</span>
+    {% else %}
+      <span class="muted small">No guide yet</span>
+    {% endif %}
+  </div>
+  <textarea name="text" id="guide-text" rows="22" spellcheck="true"
+    placeholder="## Where work goes&#10;- owner/repo: what it's for…&#10;&#10;## Conventions&#10;- …">{{ template if use_template else guide.text }}</textarea>
+  <div class="guide-row">
+    {% if guide.is_blank and not use_template %}
+      <a class="btn ghost small" href="/guide?template=1" id="use-template">Start from an example</a>
+    {% endif %}
+    <span class="muted small">Markdown. You can also edit the file directly: <code>gleaner guide --edit</code></span>
+    <span class="spacer"></span>
+    <button class="btn primary">Save guide</button>
+  </div>
+</form>
+
+<section class="card repo-context">
+  <div class="guide-head">
+    <h2>Repo context from GitHub</h2>
+    <span class="spacer"></span>
+    {% if settings.repo_context_enabled %}
+      <form method="post" action="/guide/refresh-context"><button class="btn small ghost" {{ 'disabled' if not repos }}>Refresh now</button></form>
+    {% endif %}
+  </div>
+  {% if not settings.repo_context_enabled %}
+    <p class="muted small">Turned off in <a href="/settings">Settings</a>. The agents see only your guide.</p>
+  {% elif not repos %}
+    <p class="muted small">No repos yet. Add some in <a href="/settings">Settings</a>, or configure a Project board.</p>
+  {% else %}
+    <p class="muted small">Each repo's description, topics, and the opening of its README, refreshed daily. It fills in routing your guide doesn't cover. It comes from GitHub, so the agents treat it as information, not instructions.</p>
+    <ul class="ctx-list">
+      {% for repo in repos %}
+        {% set c = contexts.get(repo.lower()) %}
+        <li>
+          <div class="ctx-head">
+            <a href="https://github.com/{{ repo }}" target="_blank" rel="noopener"><code>{{ repo }}</code></a>
+            {% for t in (c.topics if c else []) %}<span class="topic">{{ t }}</span>{% endfor %}
+            <span class="spacer"></span>
+            {% if c %}<time class="muted small rel" datetime="{{ c.fetched_at }}">{{ c.fetched_at[:16].replace('T', ' ') }}</time>{% else %}<span class="muted small">not fetched yet</span>{% endif %}
+          </div>
+          {% if c %}
+            <p class="ctx-desc">{{ c.description or '(no description)' }}</p>
+            {% if c.readme_excerpt %}<details><summary class="small">README excerpt</summary><pre class="body">{{ c.readme_excerpt }}</pre></details>{% endif %}
+          {% endif %}
+        </li>
+      {% endfor %}
+    </ul>
+  {% endif %}
+</section>
+{% endblock %}

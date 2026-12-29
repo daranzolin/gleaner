@@ -18,6 +18,8 @@ class FakeGitHub:
         self.calls: list[tuple] = []
         self._n = 100
         self.fail_labels = False
+        # repo -> overview dict; a repo mapped to None raises (unreachable).
+        self.overviews: dict[str, dict | None] = {}
 
     def project_info(self, owner, number):
         self.calls.append(("project_info", owner, number))
@@ -59,6 +61,14 @@ class FakeGitHub:
             "body": "b",
             "comments": [],
         }
+
+    def repo_overview(self, repo):
+        self.calls.append(("repo_overview", repo))
+        if repo in self.overviews and self.overviews[repo] is None:
+            from gleaner.github import GhError
+
+            raise GhError("HTTP 404")
+        return self.overviews.get(repo, {"description": "", "topics": [], "readme": ""})
 
     def item_context(self, repo, number, max_comments=10):
         self.calls.append(("item_context", repo, number))

@@ -12,6 +12,7 @@
     <nav>
       <a href="/" class="{{ 'on' if request.url.path == '/' }}">Notes</a>
       <a href="/activity" class="{{ 'on' if request.url.path == '/activity' }}">Activity</a>
+      <a href="/guide" class="{{ 'on' if request.url.path == '/guide' }}">Guide</a>
       <a href="/settings" class="{{ 'on' if request.url.path == '/settings' }}">Settings</a>
     </nav>
     <div class="agent-state" id="agent-state" data-stage="{{ stage }}">
