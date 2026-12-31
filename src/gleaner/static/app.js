@@ -63,6 +63,14 @@
     boxes.forEach((b) => b.addEventListener("change", sync));
     sync();
 
+    // Show the decision at once, and stop a second click from resubmitting.
+    decide.addEventListener("submit", (e) => {
+      if (e.defaultPrevented) return; // e.g. the discard confirm was cancelled
+      const clicked = e.submitter;
+      decide.querySelectorAll("button").forEach((b) => (b.disabled = true));
+      if (clicked) clicked.textContent = clicked === btn ? "Approving…" : "Discarding…";
+    });
+
     // "Use the reviewer's version" fills the edit fields and opens them.
     decide.querySelectorAll(".use-suggestion").forEach((b) =>
       b.addEventListener("click", () => {
@@ -80,6 +88,13 @@
       })
     );
   }
+
+  document.querySelectorAll('form[action$="/revise"]').forEach((f) =>
+    f.addEventListener("submit", () => {
+      const b = f.querySelector("button");
+      if (b) { b.disabled = true; b.textContent = "Sending…"; }
+    })
+  );
 
   // "Revise…" opens the feedback box.
   document.querySelectorAll("[data-open]").forEach((a) =>
