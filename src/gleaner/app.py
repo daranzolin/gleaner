@@ -87,7 +87,11 @@ def create_app(
     db = Database(env.resolved_db_path)
     runner = runner or CycleRunner(db, env)
     run_bg = background or _spawn
-    state = {"next_run": None, "last_tick": None}
+    # "deciding": set by approve/revise before the background job starts, so
+    # the page shown right after the redirect already reflects the decision.
+    # The job's first step (a board sync) can take seconds before it updates
+    # the cycle's status in the database.
+    state = {"next_run": None, "last_tick": None, "deciding": None}
 
     async def scheduler() -> None:
         await asyncio.sleep(5)
@@ -133,6 +137,11 @@ def create_app(
         active = db.active_cycle()
         if active:
             return ("planning" if active["status"] == "running" else active["status"]), active
+        deciding = state["deciding"]
+        if deciding:
+            cycle = db.get_cycle(deciding["cycle_id"])
+            if cycle and cycle["status"] == "awaiting_approval":
+                return deciding["stage"], cycle
         pending = db.pending_cycle()
         if pending:
             return "awaiting", pending
@@ -198,6 +207,20 @@ def create_app(
 
     def redirect(url: str = "/") -> RedirectResponse:
         return RedirectResponse(url, status_code=303)
+
+    def decide_bg(cycle_id: int, shown_stage: str, fn: Callable, *args) -> None:
+        """Run a decision in the background, showing ``shown_stage`` until the
+        job updates the cycle itself (or gives up and leaves it pending)."""
+        state["deciding"] = {"cycle_id": cycle_id, "stage": shown_stage}
+
+        def job() -> None:
+            try:
+                fn(*args)
+            finally:
+                if state["deciding"] and state["deciding"]["cycle_id"] == cycle_id:
+                    state["deciding"] = None
+
+        run_bg(job)
 
     def kick(trigger: str) -> bool:
         if runner.running:
@@ -365,7 +388,7 @@ def create_app(
         cycle = db.get_cycle(cycle_id)
         if not cycle or cycle["status"] != "awaiting_approval":
             raise HTTPException(409, "That plan isn't waiting for a decision any more")
-        if runner.running:
+        if runner.running or state["deciding"]:
             raise HTTPException(409, "Gleaner is busy; try again in a moment")
         return cycle
 
@@ -390,7 +413,7 @@ def create_app(
                 body=field("body"),
                 pr_instructions=field("instr"),
             )
-        run_bg(runner.approve, cycle_id, decisions)
+        decide_bg(cycle_id, "executing", runner.approve, cycle_id, decisions)
         return redirect()
 
     @app.post("/cycles/{cycle_id}/revise")
@@ -398,7 +421,7 @@ def create_app(
         pending_or_404(cycle_id)
         if not feedback.strip():
             raise HTTPException(400, "Say what should change")
-        run_bg(runner.revise, cycle_id, feedback.strip())
+        decide_bg(cycle_id, "planning", runner.revise, cycle_id, feedback.strip())
         return redirect()
 
     @app.post("/cycles/{cycle_id}/discard")

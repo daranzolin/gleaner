@@ -477,3 +477,23 @@ def test_pending_notes_cant_be_edited_or_requeued(web):
 def test_status_api_reports_stage(web):
     s = web.client.get("/api/status").json()
     assert s["stage"] == "awaiting" and s["cycle_id"] == web.cid
+
+
+def test_page_after_approve_shows_progress_before_the_job_updates_the_cycle(approval_db, env):
+    """The approval job starts with a slow board sync, so the redirected page
+    must not depend on the job having touched the cycle yet."""
+    db = approval_db
+    n1, n2 = db.add_note("csv export for reports"), db.add_note("login broken again")
+    r = make(db, env, FakeBackend([two_action_plan(n1, n2), REVIEW]), FakeGitHub(BOARD))
+    queued: list = []
+    app = create_app(env, runner=r, start_scheduler=False, background=lambda fn, *a: queued.append((fn, a)))
+    with TestClient(app) as client:
+        cid = r.run()
+        page = client.post(f"/cycles/{cid}/approve", data={}).text  # follows the redirect
+        assert "Carrying it out…" in page and 'id="decide"' not in page
+        assert client.get("/api/status").json()["stage"] == "executing"
+        assert client.post(f"/cycles/{cid}/approve", data={}).status_code == 409  # no double submit
+        fn, a = queued.pop()
+        fn(*a)  # the job runs and clears the marker
+        assert db.get_cycle(cid)["status"] == "ok"
+        assert client.get("/api/status").json()["stage"] == "idle"
